@@ -30,6 +30,10 @@
 
             <!-- ── Settings toggle (gear icon) ───────────────────────────── -->
             <button id="settings-toggle" title="Settings (S)" aria-label="Settings"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg></button>
+            <div id="cast-controls" hidden>
+                <p id="cast-status" role="status"></p>
+                <button id="cast-grid" class="secondary-btn" aria-describedby="cast-status">Cast</button>
+            </div>
 
             <!-- ── Settings panel ────────────────────────────────────────── -->
             <div id="settings-panel">
@@ -190,6 +194,15 @@
                     </details>
                 </div>
 
+                <div class="settings-section display-section">
+                    <label class="settings-label" for="grid-display-select">Grid display</label>
+                    <select id="grid-display-select" aria-describedby="grid-display-status" disabled>
+                        <option value="">No other display</option>
+                    </select>
+                    <button id="show-grid-display" class="secondary-btn full-width" disabled>Show Grid on Display</button>
+                    <button id="stop-grid-display" class="secondary-btn full-width" hidden>Stop Showing Grid</button>
+                    <p id="grid-display-status" class="setting-note" role="status"></p>
+                </div>
                 <button class="text-btn" id="help">Gestures &amp; shortcuts &nbsp; ?</button>
             </div>
         </div>
@@ -253,5 +266,6 @@
         <script src="studio.js"></script>
         <script src="geometry-tools.js"></script>
         <script src="output.js"></script>
+        <script src="display-controls.js"></script>
     </body>
 </html>

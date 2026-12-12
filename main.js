@@ -8,6 +8,7 @@ const presetWrites = new Map();
 const windows = new Map();
 
 function createWindow(display, seed) {
+  const { setupDisplayWindow } = require('./src/display-window.cjs');
   let closeRequestPending = false;
   let allowWindowClose = false;
   let rendererReady = false;
@@ -49,6 +50,7 @@ function createWindow(display, seed) {
     return true;
   };
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+  setupDisplayWindow(mainWindow);
   mainWindow.webContents.once('did-finish-load', () => { rendererReady = true; });
   mainWindow.on('close', (event) => {
     if (allowWindowClose) {

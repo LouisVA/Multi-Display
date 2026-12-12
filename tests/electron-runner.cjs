@@ -3,13 +3,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { app, BrowserWindow } = require('electron');
+const { runDisplayBenchmark } = require('./display-benchmark.cjs');
 
 const session = path.resolve(__dirname, '../out/benchmark-session');
 const fixtures = path.join(session, 'media');
 const emptyFolder = path.join(session, 'empty-media');
 const resultsPath = path.resolve(__dirname, '../out/benchmark-results.json');
 const expectedGrowthBytes = 32 * 1024 * 1024;
-const benchmarkCaseCount = 10;
+const benchmarkCaseCount = 11;
 const minimumFreeGiB = Number(process.env.MULTI_DISPLAY_BENCHMARK_MIN_FREE_GIB || 10);
 if (!Number.isFinite(minimumFreeGiB) || minimumFreeGiB < 0) throw new Error('Invalid minimum disk reserve');
 const disk = fs.statfsSync(__dirname);
@@ -101,6 +102,7 @@ async function run() {
     });
     window.reload();
     await reloaded;
+    results.push(...await runDisplayBenchmark(window, fixtures, 3));
     const studio = fs.readFileSync(path.join(__dirname, 'page-studio.js'), 'utf8');
     const studioResult = await window.webContents.executeJavaScript(`(${studio})(${JSON.stringify(fixtures)})`);
     console.log(studioResult);

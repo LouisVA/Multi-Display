@@ -45,7 +45,7 @@ function fixture(t) {
     };
     for (const script of ['../main.js', '../preload.js']) {
         vm.runInNewContext(fs.readFileSync(require.resolve(script), 'utf8'), {
-            require: name => name === 'electron' ? electron : name === 'fs' ? {...fs, watch} : require(name),
+            require: name => name === './src/display-window.cjs' ? {setupDisplayWindow() {}} : name === 'electron' ? electron : name === 'fs' ? {...fs, watch} : require(name),
             process, console, clearTimeout, setTimeout, __dirname:path.dirname(require.resolve(script)),
         });
     }
