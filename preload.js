@@ -1,8 +1,31 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+async function getDroppedFiles(files) {
+  if (!Array.isArray(files)) return [];
+  const paths = [];
+  for (const file of files) {
+    try {
+      const filePath = webUtils.getPathForFile(file);
+      if (filePath) paths.push(filePath);
+    } catch {
+      // Only native file drops have a path. Skip other drag items.
+    }
+  }
+  return paths.length ? ipcRenderer.invoke('get-loose-files', paths) : [];
+}
 
 contextBridge.exposeInMainWorld('mediaAPI', {
-  selectFolder: () => ipcRenderer.invoke('select-folder'),
-  getMediaFiles: (folderPath) => ipcRenderer.invoke('get-media-files', folderPath),
+  watchSources: (folders, recursive = false) => ipcRenderer.invoke('watch-sources', folders, recursive),
+  onSourcesChanged: callback => ipcRenderer.on('sources-changed', () => callback()),
+  listScreens: () => ipcRenderer.invoke('list-screens'),
+  displaySeed: () => ipcRenderer.invoke('display-seed'),
+  showOnScreen: (id, copy, snapshot) => ipcRenderer.invoke('show-on-screen', id, copy, snapshot),
+  saveRender: (extension, data) => ipcRenderer.invoke('save-render', extension, data),
+  selectFolder: (recursive = false) => ipcRenderer.invoke('select-folder', recursive),
+  getMediaFiles: (folderPath, recursive = false) => ipcRenderer.invoke('get-media-files', folderPath, recursive),
+  getDroppedFiles,
+  getLooseFiles: paths => ipcRenderer.invoke('get-loose-files', paths),
+  showInFolder: filePath => ipcRenderer.invoke('show-in-folder', filePath),
   listPresets: (folderPath) => ipcRenderer.invoke('list-presets', folderPath),
   savePreset: (folderPath, title, snapshot, presetId) =>
     ipcRenderer.invoke('save-preset', folderPath, title, snapshot, presetId),

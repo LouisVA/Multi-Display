@@ -101,7 +101,7 @@ body {
     background: #000;
 }
 
-#merge-status {
+#merge-status, #swap-status {
     position: fixed;
     z-index: 250;
     top: 18px;
@@ -119,7 +119,7 @@ body {
     pointer-events: none;
 }
 
-#merge-status[hidden] {
+#merge-status[hidden], #swap-status[hidden] {
     display: none;
 }
 

@@ -1,0 +1,42 @@
+.snap-setting {
+    display:flex;
+    align-items:center;
+    gap:9px;
+    margin-top:14px;
+    font-size:13px;
+    cursor:pointer;
+}
+#seam[data-snapped]::after {background:#78f2c8}
+#seam[data-snapped]::before, #merge-preview::before {
+    position:absolute;
+    top:50%;
+    left:50%;
+    transform:translate(-50%,-50%);
+    z-index:1;
+    content:attr(data-snapped);
+    padding:6px 10px;
+    font-size:13px;
+    font-weight:600;
+    white-space:nowrap;
+    color:white;
+    background:#101019eb;
+    border-radius:7px;
+    pointer-events:none;
+}
+#grid[data-intent="swap"] .grid-cell:has(.media-element) {cursor:move}
+#grid[data-intent="merge"] .grid-cell {cursor:crosshair}
+#grid[data-intent] .grid-cell.merge-unavailable {cursor:not-allowed}
+#grid .merge-anchor {outline:3px solid #ffe16b; outline-offset:-3px}
+#grid .merge-option:not(.merge-needed) {outline:2px dashed #ffe16b99; outline-offset:-4px}
+#grid .merge-extra {outline:3px dashed #ffe16b; outline-offset:-6px}
+#merge-preview {
+    position:fixed;
+    z-index:120;
+    pointer-events:none;
+    border:3px solid #78f2c8;
+    background:#78f2c819;
+    overflow:hidden;
+}
+#merge-preview::before {content:attr(data-label); max-width:100%; overflow:hidden; text-overflow:ellipsis}
+#merge-preview.incomplete {border-color:#ffe16b; background:#ffe16b12}
+body:not(:has(.merge-selected)) #merge-preview {display:none}

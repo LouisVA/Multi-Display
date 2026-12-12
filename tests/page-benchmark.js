@@ -15,6 +15,17 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
     const video = files.find((file) => file.type === 'video');
     assert(images.length === 1000 && video, 'The fixture scan must include 1,000 images and one video');
     assert(files.every((file) => Number.isFinite(file.size) && Number.isFinite(file.modified)), 'File identities are required');
+    const rightClick = item => {
+        const event = new MouseEvent('contextmenu', {bubbles:true,cancelable:true,button:2});
+        item.cell.dispatchEvent(event);
+        assert(event.defaultPrevented, 'Right-click must be handled by the tile');
+    };
+    const chooseFromMenu = (item, label) => {
+        item.cell.dispatchEvent(new KeyboardEvent('keydown',{key:'m',bubbles:true}));
+        const action = [...document.querySelectorAll('#popover button')].find(button=>button.textContent.startsWith(label));
+        assert(action, label + ' must appear in tile options');
+        action.click();
+    };
     const results = [];
     // Let the initial window resize debounce finish before measuring folder load.
     // There is no active grid during this setup period.
@@ -244,8 +255,8 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         assert(new Set(grid.displayedItems.map((item) => fileKey(item.media))).size === 8, 'Visible media must be unique when enough eligible files exist');
 
         const videoItem = grid.displayedItems[0];
-        videoItem.cell.click();
-        assert(videoItem.locked && videoItem.timer === null && videoItem.mediaEl.loop, 'Clicking a video must lock it and keep it looping');
+        rightClick(videoItem);
+        assert(videoItem.locked && videoItem.timer === null && videoItem.mediaEl.loop, 'Right-clicking a video must lock it and keep it looping');
         grid.reshufflePool();
         assert(!grid.pool.some((media) => fileKey(media) === fileKey(video)), 'A pinned file must not return to the replacement pool');
 
@@ -253,7 +264,7 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         const pinnedImageKey = fileKey(pinnedImage.media);
         grid.updateSettings({ imageTime: 3 });
         await waitFor(() => pinnedImage.transitionTimer !== null, 'An image must enter its rotation transition');
-        pinnedImage.cell.click();
+        rightClick(pinnedImage);
         await wait(750);
         assert(pinnedImage.locked && fileKey(pinnedImage.media) === pinnedImageKey && pinnedImage.timer === null, 'A locked image must retain its file and cancel rotation');
         assert(Number(getComputedStyle(pinnedImage.mediaEl).opacity) > 0.99, 'Locking an image during rotation must leave it visible');
@@ -268,11 +279,11 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         const right = grid.displayedItems[2];
         const leftMedia = left.media;
         const rightMedia = right.media;
-        const transfer = new DataTransfer();
-        left.cell.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: transfer }));
-        const drop = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer });
-        right.cell.dispatchEvent(drop);
-        assert(drop.defaultPrevented && left.media === rightMedia && right.media === leftMedia, 'Dragging a tile onto another must swap their media');
+        chooseFromMenu(left, 'Swap with');
+        assert(left.held && !document.getElementById('swap-status').hidden, 'Swap must hold and identify the first tile');
+        right.cell.click();
+        assert(left.media === rightMedia && right.media === leftMedia, 'Choosing another tile must swap both files');
+        assert(!left.held && !right.held && !left.locked && right.locked && left.timer && !right.timer, 'Locks and rotation follow the media');
         assert(left.mediaEl.parentElement === left.cell && right.mediaEl.parentElement === right.cell, 'Swapped media elements must stay inside their destination cells');
 
         document.querySelector('[data-media-filter="image"]').click();
@@ -284,9 +295,14 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         document.getElementById('pause-btn').click();
         const ignoredItem = grid.displayedItems[3];
         const ignoredKey = fileKey(ignoredItem.media);
-        const contextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-        ignoredItem.cell.dispatchEvent(contextMenu);
-        assert(contextMenu.defaultPrevented && grid.ignoredMedia.has(ignoredKey), 'Right-click must ignore the selected media');
+        ignoredItem.cell.click();
+        assert(!ignoredItem.locked, 'Left-click alone must not lock');
+        rightClick(ignoredItem);
+        assert(ignoredItem.locked && !grid.ignoredMedia.has(ignoredKey), 'Right-click locks without ignoring');
+        rightClick(ignoredItem);
+        assert(!ignoredItem.locked, 'Right-click also unlocks');
+        chooseFromMenu(ignoredItem, 'Ignore media');
+        assert(grid.ignoredMedia.has(ignoredKey), 'The tile menu must ignore the selected media');
         await wait(650);
         assert(!grid.displayedItems.some((item) => fileKey(item.media) === ignoredKey), 'Ignoring media must remove its visible copies while paused');
         if (document.getElementById('ignored-gallery').hidden) document.getElementById('restore-ignored').click();
@@ -370,7 +386,7 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         assert(persistedMissing.snapshot.pins[0].mediaKey === missingKey, 'The persisted missing pin must not have a null file key');
         assert(await controller.loadPreset(missingPreset.id), 'The saved missing-pin preset must reload');
         const missingCell = grid.displayedItems[0];
-        missingCell.cell.click();
+        rightClick(missingCell);
         assert(missingCell.locked && missingCell.media && fileKey(missingCell.media) !== missingKey, 'Clicking a missing pin must fill it with random media and keep it locked');
         assert(grid.exportState().pins.every((pin) => typeof pin.mediaKey === 'string' && pin.mediaKey.length > 0), 'Filled pins must remain valid when re-saved');
 
@@ -481,13 +497,13 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
 
         const otherPin = tileAt(4, 3);
         const otherPinMedia = otherPin.media;
-        otherPin.cell.click();
+        rightClick(otherPin);
         assert(otherPin.locked, 'A second locked tile must be present');
 
         const firstMedia = first.media;
         const firstMediaEl = first.mediaEl;
-        first.cell.click();
-        topRight.cell.click();
+        rightClick(first);
+        rightClick(topRight);
         assert(first.locked && topRight.locked && first.media.type === 'video' && first.mediaEl.loop, 'Both merge inputs can be locked while a video keeps looping');
         controller.dirty = false;
 
@@ -509,7 +525,7 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         controller.dirty = false;
         const mergedFirstGeometry = grid.layoutGeometry.map((rect) => ({ ...rect }));
         for (const badNeighbor of [lowerLeft, tileAt(3, 2), lowerRight]) {
-            assert(attemptMerge(first, badNeighbor), 'An invalid L-shaped or partial-edge selection must keep the first tile selected until Escape');
+            assert(attemptMerge(first, badNeighbor), 'An unfinished or diagonal selection must keep the first tile selected until Escape');
             assert(sameGeometry(grid.layoutGeometry, mergedFirstGeometry) && controller.dirty === false, 'An invalid merge must leave geometry and dirty state unchanged');
             assert(first.locked && first.media === firstMedia && badNeighbor.media, 'An invalid merge must keep the media and lock states');
         }
@@ -629,10 +645,10 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         const lockedTile = grid.displayedItems[0];
         assert(lockedTile.media.type === 'video', 'The pinned first tile must be a video');
         assert(lockedTile.locked, 'The optimization fixture must contain a locked tile');
-        lockedTile.cell.click();
-        assert(!lockedTile.locked, 'The video lock must respond to a real tile click');
-        lockedTile.cell.click();
-        assert(lockedTile.locked, 'The video lock must be restored by a second real tile click');
+        rightClick(lockedTile);
+        assert(!lockedTile.locked, 'The video lock must respond to a right-click');
+        rightClick(lockedTile);
+        assert(lockedTile.locked, 'The video lock must be restored by a second right-click');
         const videoElement = lockedTile.mediaEl;
         await waitFor(() => videoElement.videoWidth > 0, 'The optimization video must load actual metadata');
         videoElement.currentTime = 0.05;
@@ -643,7 +659,7 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
 
         const ignoredTile = grid.displayedItems[4];
         const ignoredKey = fileKey(ignoredTile.media);
-        ignoredTile.cell.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        chooseFromMenu(ignoredTile, 'Ignore media');
         assert(grid.ignoredMedia.has(ignoredKey), 'The optimization fixture must contain ignored media');
         await waitFor(() => fileKey(ignoredTile.media) !== ignoredKey && ignoredTile.mediaEl?.naturalWidth > 0, 'Ignored media was not replaced');
 
@@ -772,7 +788,7 @@ async function runPerformanceSuite(folder, repetitions, emptyFolder) {
         grid.pool = [testVideo];
         grid.start();
         assert(grid.displayedItems.length === 4 && grid.displayedItems[0].media === testVideo, 'The deletion fixture must start with visible media');
-        grid.displayedItems[0].cell.click();
+        rightClick(grid.displayedItems[0]);
         grid.freezeLayout();
         const baseSnapshot = grid.exportState();
         assert(baseSnapshot.pins.length > 0 && baseSnapshot.geometry.length === 4, 'The saved deletion fixture must include a real pin and geometry');

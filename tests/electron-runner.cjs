@@ -94,11 +94,31 @@ async function run() {
     const suite = fs.readFileSync(path.join(__dirname, 'page-benchmark.js'), 'utf8');
     await window.webContents.executeJavaScript(suite);
     const results = await window.webContents.executeJavaScript(`runPerformanceSuite(${JSON.stringify(fixtures)}, 3, ${JSON.stringify(emptyFolder)})`);
+    // The benchmark deliberately disposes the worker, so start a fresh renderer.
+    const reloaded = new Promise((resolve, reject) => {
+        window.webContents.once('did-finish-load', resolve);
+        window.webContents.once('did-fail-load', (_event, code, description) => reject(new Error(`${code}: ${description}`)));
+    });
+    window.reload();
+    await reloaded;
+    const studio = fs.readFileSync(path.join(__dirname, 'page-studio.js'), 'utf8');
+    const studioResult = await window.webContents.executeJavaScript(`(${studio})(${JSON.stringify(fixtures)})`);
+    console.log(studioResult);
+    const swapResult = await require('./electron-swap.cjs')(window.webContents, fixtures);
+    console.log(swapResult);
+    const dropResult = await require('./electron-drop.cjs')(window.webContents, fixtures);
+    console.log(dropResult);
+    const unmerge = fs.readFileSync(path.join(__dirname, 'page-unmerge.js'), 'utf8');
+    const unmergeResult = await window.webContents.executeJavaScript(`(${unmerge})(${JSON.stringify(fixtures)})`);
+    console.log(unmergeResult);
+    const preferences = fs.readFileSync(path.join(__dirname, 'page-rotation.js'), 'utf8');
+    const preferencesResult = await window.webContents.executeJavaScript(`(${preferences})(${JSON.stringify(fixtures)})`);
+    console.log(preferencesResult);
     if (errors.length) throw new Error(`Renderer errors: ${errors.join('; ')}`);
     if (results.length !== benchmarkCaseCount * 3) {
         throw new Error(`Expected ${benchmarkCaseCount * 3} benchmark runs; received ${results.length}.`);
     }
-    fs.writeFileSync(resultsPath, JSON.stringify({ passed: true, cases: benchmarkCaseCount, repetitions: 3, results }, null, 2));
+    fs.writeFileSync(resultsPath, JSON.stringify({ passed: true, cases: benchmarkCaseCount, repetitions: 3, results, studioResult, swapResult, dropResult, unmergeResult, preferencesResult }, null, 2));
     for (const result of results) console.log(JSON.stringify(result));
     console.log(`PASS: ${benchmarkCaseCount} cases, 3 repetitions each; real Electron app and worker.`);
     clearTimeout(watchdog);

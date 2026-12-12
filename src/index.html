@@ -8,35 +8,47 @@
         />
         <title>Multi-Display</title>
         <link rel="stylesheet" href="styles.css" />
+        <link rel="stylesheet" href="studio.css" />
+        <link rel="stylesheet" href="gallery.css" />
+        <link rel="stylesheet" href="geometry-tools.css" />
     </head>
     <body>
         <div id="app">
             <!-- ── Empty / Welcome state ─────────────────────────────────── -->
             <div id="empty-state">
-                <div class="welcome-icon">🖼️</div>
+                <div class="welcome-icon" aria-hidden="true"><i></i><i></i><i></i></div>
                 <h1>Multi-Display</h1>
-                <p>Display photos &amp; videos simultaneously in a beautiful grid</p>
-                <button id="load-folder-btn" class="primary-btn">📂 Open Media Folder</button>
+                <p>Build a wall of photos and videos from your folders.</p>
+                <button id="load-folder-btn" class="primary-btn">Open media folder</button>
+                <button id="resume" class="secondary-btn" hidden>Resume last session</button>
             </div>
 
             <!-- ── Media grid ─────────────────────────────────────────────── -->
             <div id="grid"></div>
             <div id="merge-status" role="status" aria-live="polite" hidden></div>
+            <div id="swap-status" role="status" hidden>Click another tile to swap. Esc cancels.</div>
 
             <!-- ── Settings toggle (gear icon) ───────────────────────────── -->
-            <button id="settings-toggle" title="Settings (S)">⚙</button>
+            <button id="settings-toggle" title="Settings (S)" aria-label="Settings"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg></button>
 
             <!-- ── Settings panel ────────────────────────────────────────── -->
             <div id="settings-panel">
                 <div class="settings-header">
                     <h2>Settings</h2>
-                    <button id="settings-close" title="Close">✕</button>
+                    <button id="settings-close" title="Close" aria-label="Close settings">×</button>
                 </div>
 
                 <!-- Folder -->
                 <div class="settings-section">
-                    <button id="load-folder-settings" class="primary-btn full-width">📂 Open Folder</button>
+                    <button id="load-folder-settings" class="primary-btn full-width">Open folder</button>
                     <p id="folder-path" class="folder-path"></p>
+                    <details id="sources"><summary>Source folders</summary>
+                        <div id="folder-list"></div>
+                        <button class="secondary-btn full-width" id="add-source">Add folder</button>
+                        <label><input id="recursive" type="checkbox" /> Include subfolders</label>
+                        <label><input id="watch" type="checkbox" checked /> Watch for file changes</label>
+                    </details>
+                    <div class="pair" id="history"><button class="secondary-btn" id="undo" disabled>Undo</button><button class="secondary-btn" id="redo" disabled>Redo</button></div>
                 </div>
 
                 <div class="settings-section preset-section">
@@ -44,12 +56,21 @@
                     <select id="preset-select" aria-label="Saved layouts">
                         <option value="">Choose a saved layout</option>
                     </select>
+                    <details><summary>Browse previews</summary><div id="previews"></div></details>
+                    <label class="stack">Save as
+                        <select id="save-kind">
+                            <option value="layout">Layout and locked files</option>
+                            <option value="exact">Exact composition</option>
+                            <option value="template">Template for any folder</option>
+                        </select>
+                    </label>
                     <input id="preset-name" type="text" maxlength="80" placeholder="Optional layout title" aria-label="Optional layout title" />
                     <div class="preset-actions">
                         <button id="save-new-preset" class="secondary-btn">Save New</button>
                         <button id="overwrite-preset" class="secondary-btn" disabled>Overwrite</button>
                     </div>
                     <button id="delete-preset" class="secondary-btn danger-btn full-width" disabled>Delete saved layout</button>
+                    <button class="secondary-btn full-width" id="remember-session">Remember for next launch</button>
                     <p id="unsaved-indicator" class="unsaved-indicator" role="status" aria-live="polite">No unsaved changes</p>
                 </div>
 
@@ -82,12 +103,22 @@
                 </div>
 
                 <div class="settings-section">
-                    <label class="settings-label">Media Source</label>
+                    <label class="settings-label" for="play-mode">Playback mode</label>
+                    <select id="play-mode"><option value="static">Static</option><option value="slideshow" selected>Slideshow</option><option value="dynamic">Dynamic</option></select>
+                    <p class="setting-note" id="play-description">Unlocked tiles change at staggered intervals.</p>
+                    <label class="settings-label">Media type</label>
                     <div class="toggle-group">
                         <button class="toggle-btn active" data-media-filter="mixed">Mixed</button>
                         <button class="toggle-btn" data-media-filter="image">Images</button>
                         <button class="toggle-btn" data-media-filter="video">Videos</button>
                     </div>
+                    <details id="rotation-options"><summary>Rotation &amp; sound</summary>
+                        <label><input type="checkbox" id="favourites-only"> Rotate favourites only</label>
+                        <label><input type="checkbox" id="hover-hold" checked> Hold tile while hovering</label>
+                        <label><input type="checkbox" id="audio-focus" checked> One audible video at a time</label>
+                        <label><input type="checkbox" id="random-start"> Start videos at a random point</label>
+                        <p class="setting-note">Random starts apply to new videos over 10 seconds. Saved positions and timed loops take priority.</p>
+                    </details>
                 </div>
 
                 <div class="settings-section">
@@ -120,9 +151,15 @@
                 <div class="settings-section">
                     <label class="settings-label">Video Behavior</label>
                     <div class="toggle-group">
-                        <button class="toggle-btn active" data-video="loop">Loop</button>
-                        <button class="toggle-btn" data-video="rotate">Rotate</button>
+                        <button class="toggle-btn" data-video="loop">Loop</button>
+                        <button class="toggle-btn active" data-video="rotate">Rotate</button>
                     </div>
+                    <details><summary>Balance photos and videos</summary>
+                        <label>Video target <input id="target" type="number" placeholder="Auto" min="0" max="48"></label>
+                        <label>Video limit <input id="limit" type="number" min="0" max="48" value="48"></label>
+                        <label><input id="match" type="checkbox" checked> Prefer similar shapes</label>
+                        <p class="setting-note">Clear the target for an automatic mix. Locked tiles take priority. Files cycle before repeating when enough are available.</p>
+                    </details>
                 </div>
 
                 <!-- Gap -->
@@ -135,19 +172,25 @@
 
                 <!-- Playback -->
                 <div class="settings-section">
-                    <button id="pause-btn" class="secondary-btn full-width">⏸ Pause All</button>
+                    <div class="pair">
+                        <button id="pause-btn" class="secondary-btn">Pause all</button>
+                        <button id="shuffle" class="secondary-btn">Shuffle unlocked</button>
+                    </div>
                 </div>
 
                 <!-- Fullscreen -->
                 <div class="settings-section">
-                    <button id="fullscreen-btn" class="secondary-btn full-width">⛶ Toggle Fullscreen</button>
+                    <button id="fullscreen-btn" class="secondary-btn full-width">Toggle fullscreen</button>
+                    <details id="display-options"><summary>Displays &amp; export</summary>
+                        <select id="screens" aria-label="Monitor"></select>
+                        <div class="pair"><button id="move" class="secondary-btn">Move here</button><button id="copy" class="secondary-btn">New window</button></div>
+                        <label class="stack">Output width<select id="resolution"><option>1920</option><option>2560</option><option>3840</option></select></label>
+                        <div class="pair"><button class="secondary-btn" id="photo">Save PNG</button><button class="secondary-btn" id="record">Record WebM</button></div>
+                        <p class="setting-note">Captures the grid without controls. Video records live, without sound, for up to 60 seconds.</p>
+                    </details>
                 </div>
 
-                <p class="hint">
-                    Keyboard: <kbd>S</kbd> settings &nbsp;·&nbsp; <kbd>Space</kbd> pause &nbsp;·&nbsp;
-                    <kbd>F</kbd> fullscreen<br />
-                    Hold <kbd>Ctrl</kbd> and click two tiles that share a full edge to merge them. Press <kbd>Esc</kbd> to cancel.
-                </p>
+                <button class="text-btn" id="help">Gestures &amp; shortcuts &nbsp; ?</button>
             </div>
         </div>
         <!-- #app -->
@@ -164,9 +207,51 @@
             </section>
         </div>
 
+        <div id="tools" hidden role="group" aria-label="Tile controls">
+            <button data-action="prev" title="Previous (←)" aria-label="Previous file">‹</button>
+            <button data-action="next" title="Next (→)" aria-label="Next file">›</button>
+            <button data-action="more" title="Tile options (M)" aria-label="Tile options" aria-expanded="false">•••</button>
+        </div>
+        <div id="seam" hidden></div>
+        <section id="popover" hidden aria-label="Tile options"></section>
+        <aside id="inspector" hidden>
+            <header><button id="back" title="Tile options" aria-label="Back to options">‹</button><h2></h2><button id="done" aria-label="Close">×</button></header>
+            <p id="filename"></p>
+            <div id="fields"></div>
+        </aside>
+        <button id="exit-focus" hidden>Exit spotlight &nbsp; Esc</button>
+        <button id="stop-record" hidden>Stop recording</button>
+        <div id="notice" role="status" hidden></div>
+        <dialog id="guide">
+            <button id="close-guide" aria-label="Close guide">×</button>
+            <h2>Working with tiles</h2>
+            <p>Hover a tile for its history and <b>•••</b> menu. Choose a file, crop it, or adjust a video there.</p>
+            <dl>
+                <dt>Right-click</dt><dd>Lock or unlock</dd>
+                <dt>Double-click</dt><dd>Spotlight · Esc to leave</dd>
+                <dt>Middle-click</dt><dd>Reset this file’s framing</dd>
+                <dt>Drop a file</dt><dd>Drag from Explorer to place it on a tile</dd>
+                <dt>… → Rotation</dt><dd>Choose a tile’s filter and timing</dd>
+                <dt>Scroll</dt><dd>Zoom at the pointer</dd>
+                <dt>Left-drag</dt><dd>Reposition the picture</dd>
+                <dt>Shift + drag</dt><dd>Swap files, or use <b>… → Swap with…</b></dd>
+                <dt>Drag an edge</dt><dd>Resize tiles. Hold Alt to bypass snapping.</dd>
+                <dt>Ctrl + click</dt><dd>Start a merge. Click adjacent tiles until they form a rectangle.</dd>
+                <dt>••• → Ignore media</dt><dd>Restore in Saved</dd>
+                <dt>← / → or Shift + scroll</dt><dd>Previous / next file</dd>
+                <dt>M</dt><dd>Tile options and splitting</dd>
+                <dt>Ctrl + Z / Y</dt><dd>Undo / redo</dd>
+                <dt>S · Space · F</dt><dd>Settings · pause · fullscreen</dd>
+            </dl>
+            <p>Playback includes displays and export. Use Saved for layouts, exact compositions and reusable templates.</p>
+        </dialog>
+        <script src="wall-model.js"></script>
         <script src="masonry-layout.js"></script>
         <script src="layout-worker-client.js"></script>
         <script src="media-metadata.js"></script>
         <script src="renderer.js"></script>
+        <script src="studio.js"></script>
+        <script src="geometry-tools.js"></script>
+        <script src="output.js"></script>
     </body>
 </html>

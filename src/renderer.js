@@ -22,6 +22,17 @@ class MediaGrid extends MasonryLayout {
         this.displayedItems = [];
 
         this.pool = [];
+        this.failed = new Set();
+        this.sources = [];
+        this.loose = [];
+        this.favourites = new Set();
+        try {
+            const keys = JSON.parse(localStorage.getItem("multi-display:favourites") || "[]");
+            if (Array.isArray(keys)) this.favourites = new Set(keys.filter(k=>typeof k === "string"));
+        } catch { /* local storage can be disabled */ }
+        this.pendingTiles = [];
+        this.options = {mode:"slideshow",videoLimit:48,videoTarget:null,match:true,watch:true,recursive:false,
+            favouritesOnly:false,hoverHold:true,audioFocus:true,randomStart:false};
 
         this.running = false;
         this.paused = false;
@@ -47,6 +58,7 @@ class MediaGrid extends MasonryLayout {
         this.pendingPins = null;
         this.onChange = null;
         this.mergeSelection = null;
+        this.mergeGroup = [];
         this.mergeStatus = "";
         this.optimizing = false;
         this.optimizationVersion = 0;
@@ -56,7 +68,7 @@ class MediaGrid extends MasonryLayout {
             gridMode: "uniform", // 'uniform' | 'masonry' | 'smart-masonry'
             slotCount: 12,
             imageTime: 10, // seconds before image is replaced
-            videoBehavior: "loop", // 'loop' | 'rotate'
+            videoBehavior: "rotate", // 'loop' | 'rotate'
             gap: 2, // px gap between cells
             redrawOnRefresh: false,
             mediaFilter: "mixed", // 'mixed' | 'image' | 'video'
@@ -71,8 +83,8 @@ class MediaGrid extends MasonryLayout {
     _filteredMediaFiles(filter = this.settings.mediaFilter) {
         if (!this.filteredMedia.has(filter)) {
             this.filteredMedia.set(filter, filter === "image" || filter === "video"
-                ? this.mediaFiles.filter((media) => media.type === filter && !this.ignoredMedia.has(this._mediaKey(media)))
-                : this.mediaFiles.filter((media) => !this.ignoredMedia.has(this._mediaKey(media))));
+                ? this.mediaFiles.filter((media) => media.type === filter && !this.ignoredMedia.has(this._mediaKey(media)) && !this.failed?.has(this._mediaKey(media)))
+                : this.mediaFiles.filter((media) => !this.ignoredMedia.has(this._mediaKey(media)) && !this.failed?.has(this._mediaKey(media))));
         }
         return this.filteredMedia.get(filter);
     }
@@ -106,51 +118,204 @@ class MediaGrid extends MasonryLayout {
         }
     }
 
-    getNextMedia(preferredAspect = null, replacingItem = null) {
-        if (this._filteredMediaFiles().length === 0) return null;
-        if (this.pool.length === 0) this.reshufflePool(replacingItem);
-        if (this.pool.length === 0) {
-            const lockedKeys = new Set([
-                ...this.displayedItems.filter((item) => item.locked).map((item) => this._mediaKey(item.media)).filter(Boolean),
-                ...this.reservedMediaKeys,
-            ]);
-            const unlockedCount = Math.max(1, this.settings.slotCount - this.displayedItems.filter((item) => item.locked).length);
-            if (this._filteredMediaFiles().length >= unlockedCount) return null;
-            const repeatable = this._filteredMediaFiles().filter((media) => !lockedKeys.has(this._mediaKey(media)));
-            return repeatable.length ? repeatable[Math.floor(Math.random() * repeatable.length)] : null;
-        }
-
-        if (!preferredAspect || !Number.isFinite(preferredAspect) || this.pool.length === 1) {
-            return this.pool.pop();
-        }
-
-        let bestIndex = 0;
-        let bestScore = Number.POSITIVE_INFINITY;
-        const hasKnownRatios = this.mediaMetrics.size > 0 || this.metadata?.cache?.size > 0;
-        const startIndex = hasKnownRatios ? 0 : Math.max(0, this.pool.length - 18);
-
-        // Use cached ratios across the pool. Do not miss a compatible file just
-        // because it is outside a short random sample, and do not probe the folder.
-        for (let i = startIndex; i < this.pool.length; i++) {
-            const candidate = this.pool[i];
-            const cacheKey = candidate.path || candidate.url;
-            const known = this.mediaMetrics.get(cacheKey) || this.metadata?.peek(candidate);
-            const candidateAspect = known?.aspect || this._estimatedAspect(candidate.type);
-            const uncertaintyPenalty = known ? 0 : Math.log(1 / 0.7);
-            const score = Math.abs(Math.log(candidateAspect / preferredAspect)) + uncertaintyPenalty;
-
-            if (score < bestScore) {
-                bestScore = score;
-                bestIndex = i;
-                if (score < 0.001) break;
-            }
-        }
-
-        const [picked] = this.pool.splice(bestIndex, 1);
-        return picked;
+    isFavourite(media) {
+        return this.favourites?.has(this._mediaKey(media)) || false;
     }
 
-    // ── Lifecycle ────────────────────────────────────────────────────────────
+    setFavourite(media, starred) {
+        const key = this._mediaKey(media);
+        if (!key) return;
+        if (starred) this.favourites.add(key);
+        else this.favourites.delete(key);
+        try { localStorage.setItem("multi-display:favourites", JSON.stringify([...this.favourites])); }
+        catch { window.studio?.notify("Favourites could not be saved to disk"); }
+    }
+
+    toggleFavourite(media) {
+        this.setFavourite(media, !this.isFavourite(media));
+        this.recheckRules(this.displayedItems.filter(i=>this.options.favouritesOnly || i.rules?.favouritesOnly));
+        return true;
+    }
+
+    rotationType(item) {
+        const type = item?.rules?.type;
+        return type && type !== "inherit" ? type : this.settings.mediaFilter;
+    }
+
+    matchesRules(media, item, checkShape = true) {
+        const type = this.rotationType(item);
+        if ((type !== "mixed" && media.type !== type) || (item?.source && media.folder !== item.source)) return false;
+        if ((this.options?.favouritesOnly || item?.rules?.favouritesOnly) && !this.isFavourite(media)) return false;
+        const shape = item?.rules?.orientation;
+        if (!checkShape || !shape || shape === "any") return true;
+        const known = this.mediaMetrics.get(this._mediaKey(media)) || this.metadata?.peek(media);
+        if (!known) return false;
+        return shape === "landscape" ? known.aspect > 1 : shape === "portrait" ? known.aspect < 1 : known.aspect === 1;
+    }
+
+    // Only tiles requesting a shape need to probe unknown dimensions. Stop once
+    // enough candidates are ready. The shared metadata service limits concurrency.
+    async findShapes(item) {
+        if (!item.rules?.orientation || item.rules.orientation === "any" || item.locked) return;
+        const rules = item.rules, generation = this.mediaGeneration, source = item.source;
+        const scan = item.shapeScan = (item.shapeScan || 0) + 1;
+        const current = () => generation === this.mediaGeneration && item.cell.isConnected &&
+            item.rules === rules && item.source === source && item.shapeScan === scan && !item.locked;
+        const files = this._filteredMediaFiles(this.rotationType(item));
+        const needed = item.media ? 4 : Math.min(24, this.displayedItems.length + 4);
+        const offset = item.shapeOffset || 0;
+        let matches = 0;
+        for (let i=0; i<files.length && current() && matches<needed;) {
+            const batch = [];
+            while (i<files.length && batch.length<4 && matches<needed) {
+                const f = files[(offset+i++) % files.length];
+                item.shapeOffset = (offset+i) % files.length;
+                if (!this.matchesRules(f,item,false)) continue;
+                if (this.mediaMetrics.has(f.path) || this.metadata.peek(f)) {
+                    if (this.matchesRules(f,item)) matches++;
+                } else batch.push(f);
+            }
+            if (!batch.length) break;
+            await Promise.all(batch.map(file => this._measureMedia(file)));
+            if (!current()) return;
+            matches += batch.filter(f => this.matchesRules(f,item)).length;
+            if (!item.media) {
+                const file = this.getNextMedia(item.targetAspect,item);
+                if (file) this.assign(item,file,false);
+            }
+        }
+        if (current() && !item.media) {
+            const file = this.getNextMedia(item.targetAspect,item);
+            if (file) this.assign(item,file,false);
+        }
+    }
+
+    recheckRules(items = this.displayedItems) {
+        for (const item of items) {
+            if (item.locked) continue;
+            this.cancelRotation(item);
+            if (!item.media || !this.matchesRules(item.media,item)) {
+                this.assign(item, this.getNextMedia(item.targetAspect,item));
+            } else this._scheduleRotation(item);
+            void this.findShapes(item);
+        }
+    }
+
+    shuffleUnlocked() {
+        const candidates = this.displayedItems.filter(i=>!i.locked);
+        if (!candidates.length) return false;
+        this.freezeLayout();
+        this.cancelMergeSelection();
+        // Return the unlocked set to the pool together, including when there are
+        // exactly as many files as slots. Fill the constrained tiles first.
+        for (const item of candidates) {
+            this.cancelRotation(item);
+            this.rememberTile(item);
+            item.previousKey = this._mediaKey(item.media);
+            item.media = null;
+        }
+        this.reshufflePool();
+        const priority = i => Number(!!i.source) + Number(!!i.rules?.favouritesOnly) +
+            Number(this.rotationType(i) !== "mixed") + Number(!!i.rules?.orientation && i.rules.orientation !== "any");
+        candidates.sort((a,b) => priority(b) - priority(a));
+        for (const item of candidates) item.media = this.getNextMedia(item.targetAspect,item);
+        // A greedy assignment can leave the last file in its old cell.
+        // Trade it with a compatible neighbour before creating any new players.
+        for (const item of candidates) {
+            if (!item.media || this._mediaKey(item.media) !== item.previousKey) continue;
+            const partner = candidates.find(other => other.media && item.previousKey !== other.previousKey &&
+                item.previousKey !== this._mediaKey(other.media) && this.matchesRules(other.media,item) &&
+                this.matchesRules(item.media,other));
+            if (partner) [item.media,partner.media] = [partner.media,item.media];
+        }
+        for (const item of candidates) {
+            delete item.previousKey;
+            this.assign(item,item.media,false);
+            if (!item.media) void this.findShapes(item);
+        }
+        this._notifyChange("shuffle");
+        return true;
+    }
+
+    rememberedCrop(item, media) {
+        if (!media || !item?.rules?.rememberCrop) return undefined;
+        return item.frames?.find(entry=>entry.key === this._mediaKey(media))?.crop;
+    }
+
+    rememberCrop(item) {
+        const key = this._mediaKey(item.media);
+        if (!key || (!item.rules?.rememberCrop && item.crop)) return;
+        const entries = (item.frames || []).filter(frame => frame.key !== key);
+        if (item.rules?.rememberCrop && item.crop) entries.push({key, crop:{...item.crop}});
+        item.frames = entries.slice(-50);
+    }
+
+    tilePreferences(item) {
+        return {source:item.source, rules:{...item.rules}, frames:item.frames || [], mergeOrigin:item.mergeOrigin};
+    }
+
+    focusAudio(current) {
+        if (this.options.audioFocus === false) return;
+        for (const item of this.displayedItems) {
+            if (item === current || item.media?.type !== "video" || item.mediaEl.muted) continue;
+            item.mediaEl.muted = true;
+            item.playback = {...item.playback, muted:true};
+        }
+    }
+
+    getNextMedia(preferredAspect = null, replacingItem = null) {
+        const others = this.displayedItems.filter(other => other !== replacingItem);
+        const videos = others.filter(other => (other.incoming || other.media)?.type === "video").length + (this.unbuiltVideos || 0);
+        const { videoLimit = 48, videoTarget, match = true } = this.options || {};
+        const type = this.rotationType(replacingItem);
+        const target = type === "mixed" ? videoTarget : null;
+        const wanted = target == null ? null : videos < Math.min(target, videoLimit) ? "video" : "image";
+        const eligible = media => this.matchesRules(media, replacingItem) &&
+            (media.type !== "video" || videos < videoLimit);
+        const busy = new Set([...this.reservedMediaKeys, ...others.flatMap(o => [this._mediaKey(o.media), this._mediaKey(o.incoming)])]);
+        const free = media => !busy.has(this._mediaKey(media));
+        const suitable = media => !wanted || media.type === wanted;
+        const alternate = media => this._mediaKey(media) !== (replacingItem?.previousKey || this._mediaKey(replacingItem?.media));
+        let pool = this.pool.filter(m => eligible(m) && free(m) && alternate(m) && suitable(m));
+        if (!pool.length) {
+            // Restart only the exhausted source/type, leaving other shuffle queues intact.
+            const allowed = this._filteredMediaFiles(type).filter(eligible);
+            const available = allowed.filter(free);
+            const list = available.length ? available : allowed.filter(m => !this.reservedMediaKeys.has(this._mediaKey(m)) &&
+                !others.some(o => o.locked && this._mediaKey(o.media) === this._mediaKey(m)));
+            const sameType = list.filter(suitable);
+            const next = sameType.length ? sameType : list;
+            const fresh = next.filter(alternate);
+            const choices = fresh.length ? fresh : next;
+            if (!choices.length) return null;
+            const remaining = new Set(choices);
+            pool = this.pool.filter(m => remaining.has(m));
+            if (!pool.length) {
+                for (let i = choices.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [choices[i], choices[j]] = [choices[j], choices[i]];
+                }
+                this.pool.push(...choices);
+                pool = choices;
+            }
+        }
+        let bestIndex = pool.length - 1, bestScore = Infinity;
+        const hasKnownRatios = this.mediaMetrics.size > 0 || this.metadata?.cache?.size > 0;
+        if (match && preferredAspect && pool.length > 1) {
+            for (let i = hasKnownRatios ? 0 : Math.max(0, pool.length - 18); i < pool.length; i++) {
+                const candidate = pool[i];
+                const known = this.mediaMetrics.get(this._mediaKey(candidate)) || this.metadata?.peek(candidate);
+                const aspect = known?.aspect || this._estimatedAspect(candidate.type);
+                const score = Math.abs(Math.log(aspect / preferredAspect)) + (known ? 0 : Math.log(1 / 0.7));
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestIndex = i;
+                    if (score < 0.001) break;
+                }
+            }
+        }
+        return this.pool.splice(this.pool.indexOf(pool[bestIndex]), 1)[0];
+    }
 
     setMedia(files) {
         this.mediaGeneration += 1;
@@ -160,6 +325,8 @@ class MediaGrid extends MasonryLayout {
         this.aspectProfiles.clear();
         this.filteredMedia.clear();
         this.ignoredMedia.clear();
+        this.failed.clear();
+        this.pendingTiles = [];
         this.reservedMediaKeys.clear();
         this.frozenGeometry = null;
         this.frozenGrid = null;
@@ -199,6 +366,7 @@ class MediaGrid extends MasonryLayout {
         this.previousSmartGrid = null;
         this.previousSmartScore = null;
         this.gridEl.innerHTML = "";
+        this.gridEl.style.gap = this.settings.gap + "px";
     }
 
     // ── Grid construction ────────────────────────────────────────────────────
@@ -219,6 +387,7 @@ class MediaGrid extends MasonryLayout {
 
         const { gridMode, gap, slotCount } = this.settings;
         const visibleSlots = Math.max(1, slotCount);
+        this.unbuiltVideos = retainedPins.filter(pin => pin.media?.type === "video").length;
         const pinKeys = new Set(retainedPins.map((pin) => this._mediaKey(pin.media) || pin.mediaKey).filter(Boolean));
         this.pool = this.pool.filter((media) => !pinKeys.has(this._mediaKey(media)));
 
@@ -245,7 +414,7 @@ class MediaGrid extends MasonryLayout {
 
             for (let i = 0; i < visibleSlots; i++) {
                 const pin = retainedPins.find((entry) => entry.index === i);
-                this._addCell(targetAspect, pin?.media || null, Boolean(pin), pin?.mediaKey || null);
+                this._addCell(targetAspect, pin?.media || null, Boolean(pin && !pin.unlocked), pin?.mediaKey || null);
             }
             if (frozenGeometry?.length === visibleSlots) this._applyFrozenGeometry(frozenGeometry);
         } else {
@@ -256,7 +425,7 @@ class MediaGrid extends MasonryLayout {
 
             for (let i = 0; i < visibleSlots; i++) {
                 const pin = retainedPins.find((entry) => entry.index === i);
-                this._addCell(1, pin?.media || null, Boolean(pin), pin?.mediaKey || null);
+                this._addCell(1, pin?.media || null, Boolean(pin && !pin.unlocked), pin?.mediaKey || null);
             }
             if (frozenGeometry?.length === visibleSlots) {
                 this._applyFrozenGeometry(frozenGeometry);
@@ -264,7 +433,10 @@ class MediaGrid extends MasonryLayout {
                 void this._refreshMasonryLayout(buildVersion, { reason: "build" });
             }
         }
+        this.unbuiltVideos = 0;
         this.reservedMediaKeys.clear();
+        this.pendingTiles = [];
+        for (const item of this.displayedItems) if (!item.media) void this.findShapes(item);
     }
 
     _cellAspect(columns, rows, gap) {
@@ -315,8 +487,10 @@ class MediaGrid extends MasonryLayout {
 
     // ── Cell / media element helpers ─────────────────────────────────────────
 
-    _addCell(targetAspect = 1, assignedMedia = null, locked = false, missingMediaKey = null) {
-        const media = assignedMedia || (locked && missingMediaKey ? null : this.getNextMedia(targetAspect));
+    _addCell(targetAspect = 1, assignedMedia = null, locked = false, missingMediaKey = null, deferMedia = false) {
+        if (assignedMedia?.type === "video") this.unbuiltVideos--;
+        const state = this.pendingTiles?.[this.displayedItems.length] || {};
+        const media = assignedMedia || (deferMedia || (locked && missingMediaKey) ? null : this.getNextMedia(targetAspect, state));
 
         const cell = document.createElement("div");
         cell.className = "grid-cell";
@@ -327,6 +501,13 @@ class MediaGrid extends MasonryLayout {
 
         const item = {
             cell,
+            source: state.source || null,
+            rules: state.rules || {},
+            frames: state.frames || [],
+            mergeOrigin: state.mergeOrigin,
+            crop: state.crop || this.rememberedCrop(state, media),
+            playback: state.playback,
+            back: [], forward: [],
             mediaEl,
             media,
             locked,
@@ -340,7 +521,11 @@ class MediaGrid extends MasonryLayout {
         };
         if (locked && media?.type === "video" && mediaEl) mediaEl.loop = true;
         this.displayedItems.push(item);
-        if (media) this._scheduleRotation(item);
+        if (media) {
+            this.applyTile(item);
+            this._scheduleRotation(item, true);
+        }
+        return item;
     }
 
     async _refreshMasonryLayout(buildVersion = this.layoutVersion, options = {}) {
@@ -439,6 +624,8 @@ class MediaGrid extends MasonryLayout {
             this.previousSmartScore = null;
         }
 
+        const animate = this.options.mode === "dynamic" && reason === "refresh" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const before = animate && this.displayedItems.map(item => item.cell.getBoundingClientRect());
         for (const placement of resolvedPlacements) {
             const item = this.displayedItems[placement.index];
             if (!item || !item.cell.isConnected) continue;
@@ -448,6 +635,13 @@ class MediaGrid extends MasonryLayout {
             item.targetAspect = this._rectAspect(placement, layoutColumns, layoutRows);
         }
         this.reservedMediaKeys.clear();
+        if (animate) this.displayedItems.forEach((item, i) => {
+            const r = item.cell.getBoundingClientRect(), old = before[i];
+            if (r.width && r.height) item.cell.animate([
+                {transformOrigin:"top left", transform:`translate(${old.x-r.x}px,${old.y-r.y}px) scale(${old.width/r.width},${old.height/r.height})`},
+                {transformOrigin:"top left", transform:"none"}
+            ], {duration:450, easing:"ease-out"});
+        });
         this.layoutGeometry = this.displayedItems.map((item) => ({
             x: Number(item.cell.style.gridColumn.split(" /")[0]) || 1,
             y: Number(item.cell.style.gridRow.split(" /")[0]) || 1,
@@ -530,14 +724,23 @@ class MediaGrid extends MasonryLayout {
         };
         if (media.type === "video") el.onloadedmetadata = loaded;
         else el.onload = loaded;
-        el.onerror = () => el.classList.add("media-error");
+        el.onerror = () => {
+            el.classList.add("media-error");
+            const item = this.displayedItems.find(tile => tile.mediaEl === el);
+            if (!item || generation !== this.mediaGeneration) return;
+            this.failed.add(this._mediaKey(media));
+            this.filteredMedia.clear();
+            this.pool = this.pool.filter(f => f !== media);
+            item.cell.dataset.failure = "Cannot open file";
+            if (!item.locked) this.assign(item, this.getNextMedia(item.targetAspect, item), false);
+        };
         el.className = "media-element";
         el.src = media.url;
         return el;
     }
 
     _releaseMediaEl(el) {
-        el.onload = el.onloadedmetadata = el.onerror = null;
+        el.onload = el.onloadedmetadata = el.onerror = el.ontimeupdate = null;
         if (el.tagName === "VIDEO") el.pause();
         el.removeAttribute("src");
         if (el.tagName === "VIDEO") el.load();
@@ -636,30 +839,144 @@ class MediaGrid extends MasonryLayout {
 
     // ── Rotation scheduling ──────────────────────────────────────────────────
 
-    _scheduleRotation(item) {
-        if (!this.running || !item.cell.isConnected || this.paused || item.locked || !item.media || !item.mediaEl) return;
-
+    cancelRotation(item) {
+        clearTimeout(item.timer);
+        clearTimeout(item.transitionTimer);
+        item.timer = item.transitionTimer = null;
+        if (item.incoming && !this.pool.includes(item.incoming) && this._filteredMediaFiles().includes(item.incoming)) {
+            this.pool.push(item.incoming);
+        }
+        item.incoming = null;
+        item.renderVersion++;
         this._removeVideoHandler(item);
+        this._restoreMediaVisibility(item.mediaEl);
+    }
 
-        if (item.media.type === "image") {
-            item.timer = setTimeout(() => this._replaceItem(item), this.settings.imageTime * 1000);
-        } else {
-            // video
-            const loop = this.settings.videoBehavior === "loop";
-            item.mediaEl.loop = loop;
-            if (!loop) {
-                const onEnded = () => {
-                    item.videoEndHandler = null;
-                    this._replaceItem(item);
-                };
-                item.videoEndHandler = onEnded;
-                item.mediaEl.addEventListener("ended", onEnded);
+    _scheduleRotation(item, stagger = false) {
+        clearTimeout(item.timer);
+        item.timer = null;
+        this._removeVideoHandler(item);
+        if (!this.running || !item.cell.isConnected || item.held || item.hovered || item.selectedForMerge || item.transitionTimer || !item.mediaEl) return;
+        const fixed = item.locked || this.options.mode === "static" || item.playback?.end > 0;
+        const interval = item.rules?.interval;
+        if (item.media.type === "video") item.mediaEl.loop = fixed || !!interval || this.settings.videoBehavior === "loop";
+        if (fixed || this.paused || item.playback?.paused) return;
+        if (interval || item.media.type === "image") {
+            const offset = stagger ? this.displayedItems.indexOf(item) / this.settings.slotCount : 0;
+            item.timer = setTimeout(() => this._replaceItem(item), (interval || this.settings.imageTime * (1 + offset)) * 1000);
+        } else if (!item.mediaEl.loop) {
+            item.videoEndHandler = () => this._replaceItem(item);
+            item.mediaEl.addEventListener("ended", item.videoEndHandler, {once: true});
+            if (item.mediaEl.ended) item.timer = setTimeout(() => this._replaceItem(item), 0);
+        }
+    }
+
+    applyTile(item, restoreTime = true) {
+        const el = item.mediaEl;
+        item.cell.classList.toggle("is-locked", !!item.locked);
+        item.cell.classList.toggle("is-missing-pin", !!item.missingMediaKey);
+        item.cell.setAttribute("aria-label", (item.media?.name || "Empty slot") + (item.locked ? ", locked" : ""));
+        if (!el) return;
+        delete item.cell.dataset.failure;
+        this.applyFraming(item);
+        if (item.media.type !== "video") return;
+        const p = item.playback || {};
+        if (p.muted === false) this.focusAudio(item);
+        el.muted = p.muted !== false;
+        el.playbackRate = p.rate || 1;
+        if (restoreTime && (p.time != null || p.start)) el.currentTime = p.time ?? p.start;
+        else if (restoreTime && this.options.randomStart && !p.end) {
+            const randomize = () => {
+                if (Number.isFinite(el.duration) && el.duration > 10 && el.currentTime < .25 &&
+                    this.options.randomStart && this.displayedItems.some(i => i.mediaEl === el && !i.playback?.end)) {
+                    el.currentTime = Math.random() * (el.duration - 5);
+                }
+            };
+            if (el.readyState) randomize();
+            else el.addEventListener("loadedmetadata", randomize, {once:true});
+        }
+        el.ontimeupdate = () => {
+            if (p.end > (p.start || 0) && (el.currentTime >= p.end || el.currentTime < p.start)) el.currentTime = p.start || 0;
+        };
+        el.loop = !!(item.locked || p.end || item.rules?.interval || this.options.mode === "static" || this.settings.videoBehavior === "loop");
+        el.autoplay = !p.paused && !this.paused;
+        if (el.autoplay) el.play().catch(() => {});
+        else el.pause();
+    }
+
+    applyFraming(item) {
+        const el = item.mediaEl;
+        const crop = item.crop || {};
+        el.style.objectFit = crop.fit === "fit" ? "contain" : crop.fit === "crop" ? "cover" : "";
+        el.style.objectPosition = el.style.transformOrigin = (crop.x ?? 50) + "% " + (crop.y ?? 50) + "%";
+        el.style.transform = "scale(" + (crop.zoom || 1) + ")";
+    }
+
+    tileState(item) {
+        const state = { key: this._mediaKey(item.media) || item.missingMediaKey, ...this.tilePreferences(item),
+            locked: !!item.locked, crop: item.crop && {...item.crop} };
+        if (item.media?.type === "video") state.playback = { ...item.playback, time: item.mediaEl.currentTime,
+            muted: item.mediaEl.muted, rate: item.mediaEl.playbackRate };
+        return state;
+    }
+
+    rememberTile(item) {
+        if (item.media && !this.failed.has(this._mediaKey(item.media))) {
+            item.back.push(this.tileState(item));
+            if (item.back.length > 50) item.back.shift();
+        }
+        item.forward = [];
+    }
+
+    assign(item, media, remember = true, state = {}) {
+        this.cancelRotation(item);
+        if (remember) this.rememberTile(item);
+        if (item.mediaEl) {
+            this._releaseMediaEl(item.mediaEl);
+            item.mediaEl.remove();
+        }
+        item.media = media;
+        item.missingMediaKey = null;
+        item.crop = state.crop || this.rememberedCrop(item,media);
+        item.playback = state.playback;
+        item.mediaEl = media ? this._createMediaEl(media) : null;
+        if (media) {
+            this.pool = this.pool.filter(m => m !== media);
+            item.cell.appendChild(item.mediaEl);
+        }
+        this.applyTile(item);
+        this._scheduleRotation(item);
+    }
+
+    navigate(item, direction) {
+        const from = direction < 0 ? item.back : item.forward;
+        const to = direction < 0 ? item.forward : item.back;
+        while (from.length) {
+            const state = from.pop();
+            const file = this.mediaFiles.find(m => this._mediaKey(m) === state.key);
+            if (!file || this.ignoredMedia.has(state.key) || this.failed.has(state.key)) continue;
+            to.push(this.tileState(item));
+            this.assign(item, file, false, state);
+            return true;
+        }
+        if (direction < 0) return false;
+        const file = this.getNextMedia(item.targetAspect, item);
+        if (!file || file === item.media) return false;
+        this.assign(item, file);
+        return true;
+    }
+
+    refill() {
+        for (const item of this.displayedItems) {
+            if (!item.media && !item.locked && !item.transitionTimer) {
+                const file = this.getNextMedia(item.targetAspect, item);
+                if (file) this.assign(item, file, false);
             }
         }
     }
 
     async _replaceItem(item, options = {}) {
-        if (!this.running || (this.paused && !options.allowPaused) || (item.locked && !options.allowLocked)) return;
+        if (!this.running || ((item.held || item.hovered) && !options.clearWhenUnavailable) || (this.paused && !options.allowPaused) || (item.locked && !options.allowLocked)) return;
         this._cancelOptimization();
         const hadUndo = Boolean(this.optimizeUndo);
         this.optimizeUndo = null;
@@ -670,10 +987,12 @@ class MediaGrid extends MasonryLayout {
         }
         this._removeVideoHandler(item);
 
-        if (this.settings.gridMode === "smart-masonry" && !options.clearWhenUnavailable) {
+        const hasShape = item.rules?.orientation && item.rules.orientation !== "any";
+        if ((hasShape || (this.settings.gridMode === "smart-masonry" && this.options?.match !== false)) && !options.clearWhenUnavailable) {
             const selectionVersion = ++item.renderVersion;
             const generation = this.mediaGeneration;
-            await this._prepareRotationCandidates(item);
+            if (hasShape) await this.findShapes(item);
+            else await this._prepareRotationCandidates(item);
             if (!this.running || !item.cell.isConnected || generation !== this.mediaGeneration ||
                 selectionVersion !== item.renderVersion || (this.paused && !options.allowPaused) ||
                 (item.locked && !options.allowLocked)) return;
@@ -695,6 +1014,11 @@ class MediaGrid extends MasonryLayout {
             return;
         }
 
+        if (newMedia === item.media && newMedia.type === "image" && !options.clearWhenUnavailable) {
+            this._scheduleRotation(item);
+            return;
+        }
+        item.incoming = newMedia;
         const renderVersion = item.renderVersion + 1;
         item.renderVersion = renderVersion;
 
@@ -708,6 +1032,10 @@ class MediaGrid extends MasonryLayout {
                 return;
             }
 
+            item.incoming = null;
+            this.rememberTile(item);
+            item.crop = this.rememberedCrop(item,newMedia);
+            item.playback = undefined;
             const oldEl = item.mediaEl;
             const newEl = this._createMediaEl(newMedia);
 
@@ -720,9 +1048,11 @@ class MediaGrid extends MasonryLayout {
             }
 
             item.mediaEl = newEl;
+            item.cell.setAttribute("aria-label",newMedia.name);
             item.media = newMedia;
             item.missingMediaKey = null;
-            if (this.settings.redrawOnRefresh && this.settings.gridMode !== "uniform") {
+            this.applyTile(item);
+            if ((this.settings.redrawOnRefresh || this.options.mode === "dynamic") && this.settings.gridMode !== "uniform") {
                 void this._refreshMasonryLayout(this.layoutVersion, {
                     reason: "refresh",
                     changedIndex: this.displayedItems.indexOf(item),
@@ -732,6 +1062,7 @@ class MediaGrid extends MasonryLayout {
             // Double rAF ensures initial opacity:0 is painted before transition
             requestAnimationFrame(() => {
                 requestAnimationFrame(() => {
+                    if (item.mediaEl !== newEl || item.renderVersion !== renderVersion) return;
                     newEl.style.transition = "opacity 0.6s ease";
                     newEl.style.opacity = "1";
                     newEl.addEventListener(
@@ -755,16 +1086,12 @@ class MediaGrid extends MasonryLayout {
         if (this.paused) {
             for (const item of this.displayedItems) {
                 if (item.media?.type === "video" && item.mediaEl) item.mediaEl.pause();
-                this._removeVideoHandler(item);
-                if (item.timer) {
-                    clearTimeout(item.timer);
-                    item.timer = null;
-                }
+                this.cancelRotation(item);
             }
         } else {
             for (const item of this.displayedItems) {
-                if (item.media?.type === "video" && item.mediaEl) item.mediaEl.play().catch(() => {});
-                this._scheduleRotation(item);
+                if (item.media?.type === "video" && item.mediaEl && !item.playback?.paused) item.mediaEl.play().catch(() => {});
+                this._scheduleRotation(item, true);
             }
         }
         return this.paused;
@@ -798,18 +1125,19 @@ class MediaGrid extends MasonryLayout {
         if ("imageTime" in changes) {
             for (const item of this.displayedItems) {
                 if (item.media?.type === "image" && !item.locked) {
-                    if (item.timer) clearTimeout(item.timer);
-                    item.timer = setTimeout(() => this._replaceItem(item), this.settings.imageTime * 1000);
+                    this._scheduleRotation(item, true);
                 }
             }
         }
 
         // Rebuild grid for layout-affecting changes
-        const layoutKeys = ["gridMode", "slotCount", "gap", "mediaFilter"];
+        if ("gap" in changes && this.running) this.handleResize();
+        const layoutKeys = ["gridMode", "slotCount", "mediaFilter"];
         if (this.running && layoutKeys.some((k) => k in changes && prev[k] !== changes[k])) {
             if (("gridMode" in changes && prev.gridMode !== changes.gridMode) || ("slotCount" in changes && prev.slotCount !== changes.slotCount)) {
                 this.clearLocks();
             }
+            if ("mediaFilter" in changes) this.pendingTiles = this.displayedItems.map(item => item.locked ? this.tileState(item) : this.tilePreferences(item));
             this.reshufflePool();
             this.buildGrid();
         }
@@ -826,152 +1154,259 @@ class MediaGrid extends MasonryLayout {
 
     selectMergeItem(itemOrIndex) {
         const item = this._resolveItem(itemOrIndex);
-        if (!item || !this.displayedItems.includes(item)) return false;
-        if (this.mergeSelection === item) {
+        if (!this.displayedItems.includes(item)) return false;
+        if (this.mergeGroup.includes(item)) {
             this.cancelMergeSelection();
             return true;
         }
         if (!this.mergeSelection) {
             this.mergeSelection = item;
-            item.selectedForMerge = true;
-            item.cell.classList.add("merge-selected");
-            let badge = item.cell.querySelector(".merge-selection-badge");
-            if (!badge) {
-                badge = document.createElement("span");
-                badge.className = "merge-selection-badge";
-                badge.textContent = "MERGE";
-                item.cell.appendChild(badge);
-            }
-            this._setMergeStatus("Select a second adjacent tile. Press Escape to cancel.");
-            this._notifyChange("merge-selection", { first: item });
+            this._markForMerge(item);
+            this._setMergeStatus("Select adjoining tiles to make a rectangle. Esc cancels.");
+            this._notifyChange("merge-selection", {first:item});
             return true;
         }
-
         return this.mergeItems(this.mergeSelection, item);
+    }
+
+    _markForMerge(item) {
+        this.cancelRotation(item);
+        item.selectedForMerge = true;
+        this.mergeGroup.push(item);
+        item.cell.classList.add("merge-selected");
+        const badge = document.createElement("span");
+        badge.className = "merge-selection-badge";
+        badge.textContent = this.mergeGroup.length === 1 ? "KEEP" : "MERGE";
+        item.cell.appendChild(badge);
     }
 
     cancelMergeSelection(notify = true) {
         const selected = this.mergeSelection;
-        if (selected) {
-            selected.selectedForMerge = false;
-            selected.cell.classList.remove("merge-selected");
-            selected.cell.querySelector(".merge-selection-badge")?.remove();
+        for (const tile of this.mergeGroup) {
+            tile.selectedForMerge = false;
+            tile.cell.classList.remove("merge-selected");
+            tile.cell.querySelector(".merge-selection-badge")?.remove();
+            if (this.displayedItems.includes(tile)) this._scheduleRotation(tile);
         }
+        this.mergeGroup = [];
         this.mergeSelection = null;
+        for (const tile of this.displayedItems) tile.cell.classList.remove("merge-needed");
         this._setMergeStatus("");
-        if (notify && selected) this._notifyChange("merge-selection", { first: null });
+        if (notify && selected) this._notifyChange("merge-selection", {first:null});
         return Boolean(selected);
     }
 
-    _isFullEdgeNeighbor(a, b) {
-        const verticalNeighbor =
-            (a.x + a.w === b.x || b.x + b.w === a.x) &&
-            a.y === b.y && a.h === b.h;
-        const horizontalNeighbor =
-            (a.y + a.h === b.y || b.y + b.h === a.y) &&
-            a.x === b.x && a.w === b.w;
-        return verticalNeighbor || horizontalNeighbor;
-    }
-
     mergeItems(aOrIndex, bOrIndex) {
-        const first = this._resolveItem(aOrIndex);
-        const second = this._resolveItem(bOrIndex);
-        const firstIndex = this.displayedItems.indexOf(first);
-        const secondIndex = this.displayedItems.indexOf(second);
-        if (!first || !second || first === second || firstIndex < 0 || secondIndex < 0) {
-            this._setMergeStatus("Select two visible tiles to merge.");
-            this._notifyChange("merge-invalid", { first, second, reason: "missing-tile" });
+        const first = this._resolveItem(aOrIndex), second = this._resolveItem(bOrIndex);
+        const group = this.mergeSelection && this.mergeSelection === first ? [...this.mergeGroup,second] : [first,second];
+        const indices = group.map(item => this.displayedItems.indexOf(item));
+        const plan = WallModel.mergePlan(this._readCurrentGeometry(),indices);
+        if (!plan) {
+            this._setMergeStatus("Choose a tile touching the selection along an edge. Esc cancels.");
+            this._notifyChange("merge-invalid",{first,second,reason:"not-adjacent"});
+            return false;
+        }
+        if (!plan.complete) {
+            if (this.mergeSelection !== first || !plan.missing.length) {
+                this._setMergeStatus("These tiles cannot fill a rectangle. Esc cancels.");
+                return false;
+            }
+            this._markForMerge(second);
+            this.displayedItems.forEach((item,i) => item.cell.classList.toggle("merge-needed",plan.missing.includes(i)));
+            this._setMergeStatus("Select the outlined tiles to finish the rectangle. Esc cancels.");
+            this._notifyChange("merge-selection",{first});
             return false;
         }
 
-        const currentGeometry = this._readCurrentGeometry();
-        const firstRect = currentGeometry[firstIndex];
-        const secondRect = currentGeometry[secondIndex];
-        const union = firstRect && secondRect && this._isFullEdgeNeighbor(firstRect, secondRect)
-            ? this._rectUnionIfRectangular(firstRect, secondRect)
-            : null;
-        if (!union) {
-            this._setMergeStatus("These tiles do not share a full edge. Select another tile.");
-            this._notifyChange("merge-invalid", { first, second, reason: "not-adjacent" });
-            return false;
+        // Commit the entire rectangle as one edit. Keep the first DOM node so
+        // its playback position, crop, source and lock survive the merge.
+        const geometry = this.freezeLayout();
+        first.mergeOrigin = this._captureMerge(group, indices.map(i => geometry[i]), plan.rect);
+        const removed = new Set(group.slice(1));
+        const keep = this.displayedItems.filter(item => !removed.has(item));
+        const visible = new Set(keep.map(item => this._mediaKey(item.media)));
+        const eligible = new Set(this._filteredMediaFiles("mixed").map(media => this._mediaKey(media)));
+        const pooled = new Set(this.pool.map(media => this._mediaKey(media)));
+        for (const tile of removed) {
+            this.cancelRotation(tile);
+            const key = this._mediaKey(tile.media) || tile.missingMediaKey;
+            if (key && !visible.has(key)) {
+                this.reservedMediaKeys.delete(key);
+                if (tile.media && eligible.has(key) && !pooled.has(key)) {
+                    this.pool.push(tile.media);
+                    pooled.add(key);
+                }
+            }
+            if (tile.mediaEl) this._releaseMediaEl(tile.mediaEl);
+            tile.cell.remove();
+            tile.mediaEl = tile.media = tile.missingMediaKey = null;
+            tile.locked = false;
         }
-
-        // Freeze only after validation so an invalid merge cannot affect a pending layout.
-        const stableGeometry = this.freezeLayout();
-        const stableUnion = this._rectUnionIfRectangular(stableGeometry[firstIndex], stableGeometry[secondIndex]);
-        if (!stableUnion || !this._isFullEdgeNeighbor(stableGeometry[firstIndex], stableGeometry[secondIndex])) {
-            this._setMergeStatus("These tiles do not share a full edge. Select another tile.");
-            this._notifyChange("merge-invalid", { first, second, reason: "not-adjacent" });
-            return false;
-        }
-
-        const releasedMedia = second.media;
-        const releasedKey = this._mediaKey(releasedMedia) || second.missingMediaKey;
-        if (second.timer) clearTimeout(second.timer);
-        if (second.transitionTimer) clearTimeout(second.transitionTimer);
-        second.renderVersion += 1;
-        second.timer = null;
-        second.transitionTimer = null;
-        this._removeVideoHandler(second);
-        if (second.mediaEl) {
-            this._releaseMediaEl(second.mediaEl);
-            second.mediaEl.remove();
-        }
-        second.mediaEl = null;
-        second.media = null;
-        second.locked = false;
-        second.missingMediaKey = null;
-        second.cell.remove();
-
-        const remainingItems = this.displayedItems.filter((item) => item !== second);
-        const stillPinned = releasedKey && remainingItems.some((item) =>
-            item.locked && (this._mediaKey(item.media) || item.missingMediaKey) === releasedKey
-        );
-        if (releasedKey && !stillPinned) this.reservedMediaKeys.delete(releasedKey);
-
-        if (releasedMedia && this._filteredMediaFiles().some((media) => this._mediaKey(media) === this._mediaKey(releasedMedia))) {
-            const key = this._mediaKey(releasedMedia);
-            const stillVisible = remainingItems.some((item) => this._mediaKey(item.media) === key);
-            if (!stillVisible && !this.pool.some((media) => this._mediaKey(media) === key)) this.pool.push(releasedMedia);
-        }
-
-        const geometryByItem = new Map(this.displayedItems.map((item, index) => [item, stableGeometry[index]]));
-        this.displayedItems = remainingItems;
-        this.settings.slotCount = remainingItems.length;
-        this.frozenGeometry = remainingItems.map((item) => item === first
-            ? { ...stableUnion }
-            : { ...geometryByItem.get(item) });
-        first.targetAspect = this._rectAspect(stableUnion, this.frozenGrid.columns, this.frozenGrid.rows);
-        if (first.timer) clearTimeout(first.timer);
-        first.timer = null;
-        if (first.transitionTimer) clearTimeout(first.transitionTimer);
-        first.transitionTimer = null;
-        first.renderVersion += 1;
-        this._restoreMediaVisibility(first.mediaEl);
-        this._removeVideoHandler(first);
-        if (!first.locked && !first.transitionTimer) this._scheduleRotation(first);
-
+        this.cancelRotation(first);
+        this.frozenGeometry = keep.map(item => item === first ? plan.rect : geometry[this.displayedItems.indexOf(item)]);
+        this.displayedItems = keep;
+        this.settings.slotCount = keep.length;
         this.cancelMergeSelection(false);
         this._applyFrozenGeometry();
+        this._scheduleRotation(first);
         this._setMergeStatus("Tiles merged.");
-        this._notifyChange("merge", { first, removed: second, slotCount: remainingItems.length, geometry: this.frozenGeometry });
+        clearTimeout(this.mergeMessageTimeout);
+        this.mergeMessageTimeout = setTimeout(() => {
+            if (this.mergeStatus === "Tiles merged.") this._setMergeStatus("");
+        },1800);
+        this._notifyChange("merge", {first,removed:[...removed],slotCount:keep.length,geometry:this.frozenGeometry});
+        return true;
+    }
+
+    _captureMerge(group, placements, bounds) {
+        // Store fractions of this group so a later resize or optimization is respected.
+        const [box, ...parts] = WallModel.rectangles([bounds, ...placements], this.frozenGrid);
+        const x = value => (value - box.left) / (box.right - box.left);
+        const y = value => (value - box.top) / (box.bottom - box.top);
+        const origin = group.map((item, i) => {
+            const r = parts[i];
+            const rect = {left:x(r.left), top:y(r.top), right:x(r.right), bottom:y(r.bottom)};
+            return {rect, tile:structuredClone(this.tileState(item))};
+        });
+        // Successive split/merge operations can otherwise grow an unbounded tree.
+        // Keep the most recent groups first, with at most a full grid of leaves.
+        const queue = [...origin];
+        let leaves = origin.length;
+        for (const {tile} of queue) {
+            if (!tile.mergeOrigin) continue;
+            const extra = tile.mergeOrigin.length - 1;
+            if (leaves + extra > 48) delete tile.mergeOrigin;
+            else {
+                leaves += extra;
+                queue.push(...tile.mergeOrigin);
+            }
+        }
+        return origin;
+    }
+
+    canUnmerge(itemOrIndex) {
+        const item = this._resolveItem(itemOrIndex);
+        const parts = item?.mergeOrigin;
+        return this.displayedItems.includes(item) && Array.isArray(parts) &&
+            parts.length >= 2 && this.displayedItems.length + parts.length - 1 <= 48;
+    }
+
+    unmerge(itemOrIndex) {
+        const item = this._resolveItem(itemOrIndex);
+        if (!this.canUnmerge(item)) return false;
+        this.cancelMergeSelection(false);
+        const parts = structuredClone(item.mergeOrigin);
+        const rects = this.rectangles();
+        const index = this.displayedItems.indexOf(item);
+        const box = rects[index];
+        const axis = (start, end) => {
+            const length = box[end] - box[start];
+            const lines = rects.flatMap(r => [r[start], r[end]]).filter(n => n > box[start] && n < box[end]);
+            return fraction => {
+                if (fraction === 0) return box[start];
+                if (fraction === 1) return box[end];
+                const value = box[start] + fraction * length;
+                // Preserve exact shared lines after floating-point round trips.
+                return lines.find(n => Math.abs(n - value) < length * 1e-10) ?? value;
+            };
+        };
+        const x = axis("left", "right"), y = axis("top", "bottom");
+        const group = parts.map(({rect}, i) => {
+            const r = {left:x(rect.left), top:y(rect.top), right:x(rect.right), bottom:y(rect.bottom)};
+            if (!i) {
+                rects[index] = r;
+                return item;
+            }
+            rects.push(r);
+            return this._addCell(1, null, false, null, true);
+        });
+        this.settings.slotCount = this.displayedItems.length;
+        this.setRectangles(rects);
+
+        const files = new Map(this._filteredMediaFiles("mixed").map(file => [this._mediaKey(file), file]));
+        // Restore explicitly chosen files first, before filling any gaps from rotation.
+        group.forEach((child, i) => {
+            const state = parts[i].tile;
+            const allowed = state.key && !this.ignoredMedia.has(state.key) && !this.failed.has(state.key);
+            const media = allowed ? files.get(state.key) || null : null;
+            child.source = this.sources.includes(state.source) ? state.source : null;
+            child.rules = state.rules || {};
+            child.frames = state.frames || [];
+            child.mergeOrigin = state.mergeOrigin;
+            child.locked = Boolean(allowed && state.locked);
+            child.back = [];
+            child.forward = [];
+            this.assign(child, media, false, allowed ? state : {});
+            if (child.locked && !media) {
+                child.missingMediaKey = state.key;
+                this.applyTile(child);
+            }
+        });
+        for (const child of group) {
+            if (child.media || child.locked) continue;
+            const file = this.getNextMedia(child.targetAspect, child);
+            if (file) this.assign(child, file, false);
+            else void this.findShapes(child);
+        }
+        this._notifyChange("split", {restored:true});
+        return true;
+    }
+
+    setRectangles(rects) {
+        this._cancelOptimization();
+        this.masonryLayoutToken++;
+        this.layoutWorker.cancel();
+        const layout = WallModel.compact(rects);
+        this.frozenGrid = layout.grid;
+        this.frozenGeometry = layout.geometry;
+        this._applyFrozenGeometry();
+    }
+
+    rectangles() {
+        return WallModel.rectangles(this._readCurrentGeometry(), this._currentGridDimensions());
+    }
+
+    split(item, horizontal) {
+        if (this.displayedItems.length >= 48) return false;
+        const rects = WallModel.split(this.rectangles(), this.displayedItems.indexOf(item), horizontal);
+        this.settings.slotCount++;
+        this._addCell();
+        this.setRectangles(rects);
+        this._notifyChange("split");
         return true;
     }
 
     _applyFrozenGeometry(geometry = this.frozenGeometry) {
         if (!Array.isArray(geometry)) return;
+        const custom = this.frozenGrid?.xLines;
+        const gap = this.settings.gap;
+        this.gridEl.style.gap = custom ? "0px" : gap + "px";
+        let rects;
+        if (custom) {
+            const tracks = lines => lines.slice(1).map((v,i) => "minmax(0," + (v-lines[i]) + "fr)").join(" ");
+            this.gridEl.style.gridTemplateColumns = tracks(this.frozenGrid.xLines);
+            this.gridEl.style.gridTemplateRows = tracks(this.frozenGrid.yLines);
+            rects = WallModel.rectangles(geometry, this.frozenGrid);
+        }
         for (let index = 0; index < Math.min(geometry.length, this.displayedItems.length); index++) {
             const item = this.displayedItems[index];
             const placement = geometry[index];
             item.cell.style.gridColumn = `${placement.x} / span ${placement.w}`;
             item.cell.style.gridRow = `${placement.y} / span ${placement.h}`;
             const dimensions = this.frozenGrid || this._currentGridDimensions();
-            item.targetAspect = this._rectAspect(placement, dimensions.columns, dimensions.rows);
+            item.cell.style.margin = "";
+            if (custom) {
+                const r = rects[index];
+                item.cell.style.margin = [r.top,1-r.right,1-r.bottom,r.left].map(f => (f*gap) + "px").join(" ");
+                const {width,height} = this._getViewport();
+                item.targetAspect = Math.max(1,(r.right-r.left)*(width+gap)-gap) / Math.max(1,(r.bottom-r.top)*(height+gap)-gap);
+            } else item.targetAspect = this._rectAspect(placement, dimensions.columns, dimensions.rows);
         }
         this.layoutGeometry = geometry.map((placement) => ({ ...placement }));
     }
 
     _currentGridDimensions() {
+        if (this.frozenGrid?.xLines) return this.frozenGrid;
         const columns = Number(this.gridEl.style.gridTemplateColumns.match(/^repeat\((\d+)/)?.[1]);
         const rows = Number(this.gridEl.style.gridTemplateRows.match(/^repeat\((\d+)/)?.[1]);
         if (columns > 0 && rows > 0) return { columns, rows };
@@ -1055,14 +1490,7 @@ class MediaGrid extends MasonryLayout {
             items.every((item, index) => item === this.displayedItems[index]);
         this.optimizing = true;
         this._notifyChange("optimize-status");
-        for (const item of items) {
-            clearTimeout(item.timer);
-            clearTimeout(item.transitionTimer);
-            item.timer = item.transitionTimer = null;
-            item.renderVersion += 1;
-            this._removeVideoHandler(item);
-            this._restoreMediaVisibility(item.mediaEl);
-        }
+        for (const item of items) this.cancelRotation(item);
         try {
             const descriptors = await Promise.all(items.map(async (item, index) => ({
                 index,
@@ -1150,7 +1578,16 @@ class MediaGrid extends MasonryLayout {
             this._applyFrozenGeometry();
             return;
         }
-        if (this.running) this.buildGrid();
+        this.gridEl.style.gap = this.settings.gap + "px";
+        if (!this.running) return;
+        if (this.settings.gridMode !== "uniform") {
+            void this._refreshMasonryLayout(this.layoutVersion, {reason:"resize"});
+        } else {
+            const {columns, rows} = this._uniformLayout(this.settings.slotCount, this.settings.gap);
+            this.gridEl.style.gridTemplateColumns = "repeat(" + columns + ", minmax(0, 1fr))";
+            this.gridEl.style.gridTemplateRows = "repeat(" + rows + ", 1fr)";
+            for (const item of this.displayedItems) item.targetAspect = this._cellAspect(columns, rows, this.settings.gap);
+        }
     }
 
     clearLocks() {
@@ -1177,13 +1614,7 @@ class MediaGrid extends MasonryLayout {
         item.locked = !item.locked;
         if (item.locked) {
             this.freezeLayout();
-            if (item.timer) clearTimeout(item.timer);
-            item.timer = null;
-            if (item.transitionTimer) clearTimeout(item.transitionTimer);
-            item.transitionTimer = null;
-            item.renderVersion += 1;
-            this._restoreMediaVisibility(item.mediaEl);
-            this._removeVideoHandler(item);
+            this.cancelRotation(item);
             if (item.media?.type === "video" && item.mediaEl) item.mediaEl.loop = true;
             if (!item.media) this._fillLockedPlaceholder(item);
             else {
@@ -1196,7 +1627,8 @@ class MediaGrid extends MasonryLayout {
             }
         } else {
             if (item.media?.type === "video" && item.mediaEl) item.mediaEl.loop = this.settings.videoBehavior === "loop";
-            this._scheduleRotation(item);
+            if (item.media && !this.matchesRules(item.media,item)) this.recheckRules([item]);
+            else this._scheduleRotation(item);
         }
         this._notifyChange("lock", { item, locked: item.locked });
         return item.locked;
@@ -1224,21 +1656,12 @@ class MediaGrid extends MasonryLayout {
     swapItems(aOrIndex, bOrIndex) {
         const a = this._resolveItem(aOrIndex);
         const b = this._resolveItem(bOrIndex);
-        if (!a || !b || a === b) return false;
+        if (a === b || !this.displayedItems.includes(a) || !this.displayedItems.includes(b)) return false;
         this.freezeLayout();
-        for (const item of [a, b]) {
-            if (item.timer) clearTimeout(item.timer);
-            item.timer = null;
-            if (item.transitionTimer) clearTimeout(item.transitionTimer);
-            item.transitionTimer = null;
-            item.renderVersion += 1;
-            this._restoreMediaVisibility(item.mediaEl);
-            this._removeVideoHandler(item);
-        }
+        for (const item of [a, b]) this.cancelRotation(item);
         const [aMedia, aEl, aLocked, aMissingKey] = [a.media, a.mediaEl, a.locked, a.missingMediaKey];
         const [bMedia, bEl, bLocked, bMissingKey] = [b.media, b.mediaEl, b.locked, b.missingMediaKey];
-        if (aEl) aEl.remove();
-        if (bEl) bEl.remove();
+        for (const key of ["source", "crop", "playback", "back", "forward"]) [a[key], b[key]] = [b[key], a[key]];
         a.media = bMedia;
         a.mediaEl = bEl;
         a.locked = bLocked;
@@ -1247,8 +1670,11 @@ class MediaGrid extends MasonryLayout {
         b.mediaEl = aEl;
         b.locked = aLocked;
         b.missingMediaKey = aMissingKey;
-        if (bEl) a.cell.appendChild(bEl);
-        if (aEl) b.cell.appendChild(aEl);
+        // Keep playing videos connected as they move between cells.
+        if (bEl) a.cell.moveBefore(bEl, null);
+        if (aEl) b.cell.moveBefore(aEl, null);
+        this.applyTile(a, false);
+        this.applyTile(b, false);
         for (const item of [a, b]) {
             if (item.locked && item.media?.type === "video" && item.mediaEl) item.mediaEl.loop = true;
             this._scheduleRotation(item);
@@ -1267,7 +1693,7 @@ class MediaGrid extends MasonryLayout {
         for (const item of this.displayedItems) {
             if (this._mediaKey(item.media) !== key) continue;
             item.locked = false;
-            this._replaceItem(item, { clearWhenUnavailable: true, allowPaused: true });
+            this.assign(item, this.getNextMedia(item.targetAspect, item), false);
         }
         this._notifyChange("ignore", { key });
         return true;
@@ -1277,22 +1703,30 @@ class MediaGrid extends MasonryLayout {
         if (!this.ignoredMedia.delete(key)) return false;
         this.filteredMedia.clear();
         this.reshufflePool();
+        this.refill();
         this._notifyChange("restore-ignored", { key });
         return true;
     }
 
-    exportState() {
-        this.freezeLayout();
+    exportState(kind = "layout", freeze = true) {
+        if (freeze) this.freezeLayout();
+        const template = kind === "template";
         return {
-            version: 1,
+            version: 1, kind, automatic: kind === "exact" && !this.frozenGeometry,
             settings: { ...this.settings },
-            geometry: (this.frozenGeometry || []).map((entry) => ({ ...entry })),
-            grid: { ...this.frozenGrid },
+            options: {...this.options},
+            sources: template ? [] : [...this.sources],
+            loose: template ? [] : [...this.loose],
+            geometry: this._readCurrentGeometry(),
+            grid: { ...this._currentGridDimensions() },
             masonry: { columns: this.masonryColumns, rows: this.masonryRows },
-            pins: this.displayedItems
+            pins: template ? [] : this.displayedItems
                 .map((item, index) => item.locked ? { index, mediaKey: this._mediaKey(item.media) || item.missingMediaKey } : null)
                 .filter(Boolean),
-            ignored: [...this.ignoredMedia],
+            ignored: template ? [] : [...this.ignoredMedia],
+            tiles: template ? [] : this.displayedItems.map(item => kind === "exact" || item.locked
+                ? this.tileState(item) : this.tilePreferences(item)),
+            paused: kind === "exact" && this.paused,
         };
     }
 
@@ -1300,23 +1734,38 @@ class MediaGrid extends MasonryLayout {
         this.setMedia(files || []);
         if (!snapshot || typeof snapshot !== "object") return;
         this.settings = { ...this.settings, ...(snapshot.settings || {}) };
-        this.ignoredMedia = new Set(Array.isArray(snapshot.ignored) ? snapshot.ignored : []);
+        this.options = {mode:"slideshow",videoLimit:48,videoTarget:null,match:true,watch:true,recursive:false,
+            favouritesOnly:false,hoverHold:true,audioFocus:true,randomStart:false,...snapshot.options};
+        if (snapshot.kind !== "template") this.loose = [...(snapshot.loose || [])];
+        if (snapshot.kind === "exact") this.paused = !!snapshot.paused;
+        if (snapshot.sources?.length) this.sources = [...snapshot.sources];
+        this.ignoredMedia = new Set(snapshot.ignored || []);
         this.filteredMedia.clear();
-        this.frozenGeometry = Array.isArray(snapshot.geometry) ? snapshot.geometry.map((entry) => ({ ...entry })) : null;
-        this.frozenGrid = snapshot.grid ? { columns: snapshot.grid.columns, rows: snapshot.grid.rows } : null;
-        if (snapshot.masonry) {
-            this.masonryColumns = snapshot.masonry.columns || this.masonryColumns;
-            this.masonryRows = snapshot.masonry.rows || this.masonryRows;
-        }
+        this.frozenGeometry = snapshot.geometry?.length ? snapshot.geometry.map(entry => ({...entry})) : null;
+        this.frozenGrid = snapshot.grid ? {...snapshot.grid} : null;
+        this.masonryColumns = snapshot.masonry?.columns || this.masonryColumns;
+        this.masonryRows = snapshot.masonry?.rows || this.masonryRows;
         const byKey = new Map(this.mediaFiles.map((media) => [this._mediaKey(media), media]));
-        this.pendingPins = Array.isArray(snapshot.pins) ? snapshot.pins.map((pin) => ({
-            index: pin.index,
-            mediaKey: pin.mediaKey,
-            media: byKey.get(pin.mediaKey) || null,
-        })) : [];
+        this.pendingTiles = snapshot.tiles || [];
+        this.pendingPins = (snapshot.pins || []).map(pin => ({...pin, media:byKey.get(pin.mediaKey) || null}));
+        this.pendingTiles.forEach((state,index) => {
+            if (state.key && !this.pendingPins.some(pin => pin.index === index)) {
+                this.pendingPins.push({index, media:byKey.get(state.key) || null, mediaKey:state.key, unlocked:byKey.has(state.key)});
+            }
+        });
         this.gridEl.dataset.fitMode = this.settings.fitMode;
         this.reshufflePool();
-        if (this.running) this.buildGrid();
+        if (this.running) {
+            this.buildGrid();
+            if (snapshot.automatic && !snapshot.grid?.xLines) {
+                this.frozenGeometry = this.frozenGrid = null;
+                if (this.settings.gridMode === "uniform") {
+                    for (const tile of this.displayedItems) {
+                        tile.cell.style.gridColumn = tile.cell.style.gridRow = "";
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1448,6 +1897,8 @@ function showMessage(title, message) {
 // ── Settings panel toggle ─────────────────────────────────────────────────────
 
 function openSettings() {
+    window.studio?.dismiss();
+    window.studio?.endFocus();
     settingsPanel.classList.add("open");
     settingsToggle.hidden = true;
     renderIgnoredGallery();
@@ -1489,7 +1940,7 @@ const settingsPages = settingsGroups.map((group, index) => {
     button.tabIndex = index === 0 ? 0 : -1;
     page.setAttribute("aria-labelledby", button.id);
     settingsTabs.appendChild(button);
-    settingsPanel.querySelector(".hint").before(page);
+    settingsPanel.querySelector("#help").before(page);
     button.addEventListener("click", () => {
         settingsPages.forEach((entry) => {
             const selected = entry.page === page;
@@ -1521,7 +1972,8 @@ function setActiveToggle(buttons, predicate) {
 
 function presetLabel(preset) {
     const savedAt = new Date(preset.createdAt).toLocaleString();
-    return preset.title ? `${preset.title} — ${savedAt}` : savedAt;
+    const prefix = preset.snapshot?.kind === "template" ? "Template · " : preset.snapshot?.kind === "exact" ? "Exact · " : "";
+    return prefix + (preset.title ? `${preset.title} - ${savedAt}` : savedAt);
 }
 
 function renderPresetOptions() {
@@ -1537,6 +1989,7 @@ function renderPresetOptions() {
     saveNewPresetButton.disabled = !persistence.folderPath || persistence.busy;
     presetSelect.disabled = persistence.busy;
     presetName.disabled = persistence.busy;
+    window.studio?.previews();
 }
 
 let ignoredObserver = null;
@@ -1623,6 +2076,7 @@ showIgnoredButton.addEventListener("click", () => {
 
 function syncSettingsControls() {
     syncOptimizeControls();
+    window.studio?.sync();
     setActiveToggle(modeButtons, (button) => button.dataset.mode === grid.settings.gridMode);
     setActiveToggle(redrawButtons, (button) => (button.dataset.redraw === "on") === grid.settings.redrawOnRefresh);
     setActiveToggle(mediaFilterButtons, (button) => button.dataset.mediaFilter === grid.settings.mediaFilter);
@@ -1638,7 +2092,7 @@ function syncSettingsControls() {
 
 async function refreshPresets() {
     if (!persistence.folderPath) return;
-    persistence.presets = await window.mediaAPI.listPresets(persistence.folderPath);
+    persistence.presets = [...await window.mediaAPI.listPresets(persistence.folderPath), ...await window.mediaAPI.listPresets("@templates")];
     renderPresetOptions();
 }
 
@@ -1647,7 +2101,8 @@ async function saveNew() {
     persistence.busy = true;
     renderPresetOptions();
     try {
-        const preset = await window.mediaAPI.savePreset(persistence.folderPath, presetName.value, grid.exportState());
+        const kind = document.getElementById("save-kind").value;
+        const preset = await window.mediaAPI.savePreset(kind === "template" ? "@templates" : persistence.folderPath, presetName.value, grid.exportState(kind, false));
         persistence.presets.push(preset);
         persistence.selectedPresetId = preset.id;
         renderPresetOptions();
@@ -1668,8 +2123,14 @@ async function overwrite() {
     persistence.busy = true;
     renderPresetOptions();
     try {
+        const current = persistence.presets.find(p => p.id === persistence.selectedPresetId);
+        const kind = document.getElementById("save-kind").value;
+        if ((current?.snapshot.kind === "template") !== (kind === "template")) {
+            await showMessage("Choose Save New", "Templates are shared between folders. Save a new copy to change the scope.");
+            return false;
+        }
         const preset = await window.mediaAPI.savePreset(
-            persistence.folderPath, presetName.value, grid.exportState(), persistence.selectedPresetId
+            kind === "template" ? "@templates" : persistence.folderPath, presetName.value, grid.exportState(kind, false), persistence.selectedPresetId
         );
         persistence.presets = persistence.presets.map((item) => item.id === preset.id ? preset : item);
         renderPresetOptions();
@@ -1700,7 +2161,7 @@ async function deleteSelectedPreset() {
             destructive: true,
         });
         if (choice !== "save" || persistence.folderPath !== folderPath || persistence.selectedPresetId !== selected.id) return false;
-        await window.mediaAPI.deletePreset(folderPath, selected.id);
+        await window.mediaAPI.deletePreset(selected.snapshot?.kind === "template" ? "@templates" : folderPath, selected.id);
         persistence.presets = persistence.presets.filter(preset => preset.id !== selected.id);
         persistence.selectedPresetId = null;
         renderPresetOptions();
@@ -1747,10 +2208,11 @@ persistence.loadPreset = async (presetId) => {
     if (!(await confirmLeave("open another layout"))) return false;
     const preset = persistence.presets.find((item) => item.id === presetId);
     if (!preset) return false;
-    persistence.files = await window.mediaAPI.getMediaFiles(persistence.folderPath);
+    persistence.files = window.studio ? await window.studio.filesFor(preset.snapshot) : await window.mediaAPI.getMediaFiles(persistence.folderPath);
     await grid.restoreState(preset.snapshot, persistence.files);
     persistence.selectedPresetId = preset.id;
     presetName.value = preset.title;
+    window.studio?.loaded(preset.snapshot.kind || "layout");
     syncSettingsControls();
     renderPresetOptions();
     setDirty(false);
@@ -1766,7 +2228,7 @@ grid.onChange = (event) => {
     if (event.type === "optimize" || event.type === "undo-optimize") syncSettingsControls();
     mergeStatusEl.textContent = grid.mergeStatus;
     mergeStatusEl.hidden = !grid.mergeStatus;
-    if (event.type === "merge") {
+    if (event.type === "merge" || event.type === "split") {
         slotsSlider.value = String(grid.settings.slotCount);
         slotsValue.textContent = String(grid.settings.slotCount);
     }
@@ -1816,7 +2278,6 @@ async function updateLayoutWithConfirmation(changes) {
             showDiscard: false,
         });
         if (choice !== "save") return false;
-        grid.clearLocks();
     }
     grid.updateSettings(changes);
     setDirty();
@@ -1896,7 +2357,7 @@ gapSlider.addEventListener("input", () => {
 
 pauseBtn.addEventListener("click", () => {
     const isPaused = grid.togglePause();
-    pauseBtn.textContent = isPaused ? "▶ Resume All" : "⏸ Pause All";
+    pauseBtn.textContent = isPaused ? "Resume all" : "Pause all";
 });
 
 // ── Fullscreen ────────────────────────────────────────────────────────────────
@@ -1904,10 +2365,10 @@ pauseBtn.addEventListener("click", () => {
 function toggleFullscreen() {
     if (!document.fullscreenElement) {
         document.documentElement.requestFullscreen().catch(() => {});
-        fullscreenBtn.textContent = "⛶ Exit Fullscreen";
+        fullscreenBtn.textContent = "Exit fullscreen";
     } else {
         document.exitFullscreen().catch(() => {});
-        fullscreenBtn.textContent = "⛶ Toggle Fullscreen";
+        fullscreenBtn.textContent = "Toggle fullscreen";
     }
 }
 
@@ -1915,7 +2376,7 @@ fullscreenBtn.addEventListener("click", toggleFullscreen);
 
 document.addEventListener("fullscreenchange", () => {
     if (!document.fullscreenElement) {
-        fullscreenBtn.textContent = "⛶ Toggle Fullscreen";
+        fullscreenBtn.textContent = "Toggle fullscreen";
     }
 });
 
@@ -1923,11 +2384,14 @@ document.addEventListener("fullscreenchange", () => {
 
 async function loadFolder() {
     if (!(await confirmLeave("open another folder"))) return;
-    const result = await window.mediaAPI.selectFolder();
+    const result = await window.mediaAPI.selectFolder(!!grid.options.recursive);
     if (!result) return;
 
     const { folderPath, files } = result;
 
+    grid.sources = [folderPath];
+    grid.loose = [];
+    grid.options.favouritesOnly = false;
     await grid.setMedia(files);
     persistence.folderPath = folderPath;
     persistence.files = files;
@@ -1961,6 +2425,7 @@ async function loadFolder() {
 
     setDirty(false);
     renderIgnoredGallery();
+    window.studio?.loaded("layout", true);
 
     closeSettings();
 }
@@ -1987,7 +2452,7 @@ const cellObserver = new MutationObserver((records) => {
             node.querySelectorAll?.(".grid-cell").forEach((cell) => cells.push(cell));
             for (const cell of cells) {
                 const item = itemForCell(cell);
-                cell.draggable = true;
+                cell.draggable = false;
                 cell.setAttribute("role", "button");
                 cell.tabIndex = 0;
                 cell.classList.toggle("is-locked", Boolean(item?.locked));
@@ -2012,66 +2477,32 @@ gridEl.addEventListener("click", (event) => {
     }
     const cell = event.target.closest?.(".grid-cell");
     const item = cell && itemForCell(cell);
-    if (event.ctrlKey) {
+    if (event.ctrlKey || grid.mergeSelection) {
         if (!item) return;
         event.preventDefault();
+        document.getElementById("tools").hidden = true;
         grid.selectMergeItem(item);
         return;
     }
-    if (item && (item.media || (item.locked && item.missingMediaKey))) {
-        grid.toggleLock(item);
-        cell.classList.toggle("is-locked", Boolean(item.locked));
-        cell.classList.toggle("is-missing-pin", Boolean(item.locked && !item.media && item.missingMediaKey));
-        cell.setAttribute("aria-label", `${item.media?.name || "File missing"}${item.locked ? ", locked" : ", unlocked"}`);
-    }
+    if (item) window.studio?.click(item,event.detail);
 });
 
-gridEl.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    const cell = event.target.closest?.(".grid-cell");
-    const item = cell && itemForCell(cell);
-    if (!item || (!item.media && !(item.locked && item.missingMediaKey))) return;
+function toggleTileLock(event) {
+    const item = itemForCell(event.target.closest?.(".grid-cell"));
+    if (!item) return;
     event.preventDefault();
-    grid.toggleLock(item);
-    cell.classList.toggle("is-locked", Boolean(item.locked));
-    cell.classList.toggle("is-missing-pin", Boolean(item.locked && !item.media && item.missingMediaKey));
-    cell.setAttribute("aria-label", `${item.media?.name || "File missing"}${item.locked ? ", locked" : ", unlocked"}`);
-});
+    if (grid.mergeSelection) grid.cancelMergeSelection();
+    if (item.media || item.missingMediaKey) grid.toggleLock(item);
+}
 
-gridEl.addEventListener("contextmenu", (event) => {
-    const cell = event.target.closest?.(".grid-cell");
-    const item = cell && itemForCell(cell);
-    if (!item || (!item.media && !(item.locked && item.missingMediaKey))) return;
-    event.preventDefault();
-    grid.ignoreMedia(item.media);
-    renderIgnoredGallery();
+gridEl.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.repeat) toggleTileLock(event);
 });
+gridEl.addEventListener("contextmenu", toggleTileLock);
 
-let draggedItem = null;
 let suppressClickUntil = 0;
-gridEl.addEventListener("dragstart", (event) => {
-    const cell = event.target.closest?.(".grid-cell");
-    draggedItem = cell && itemForCell(cell);
-    if (!draggedItem?.media) {
-        event.preventDefault();
-        draggedItem = null;
-        return;
-    }
-    event.dataTransfer.effectAllowed = "move";
-});
-gridEl.addEventListener("dragover", (event) => {
-    if (draggedItem) event.preventDefault();
-});
-gridEl.addEventListener("drop", (event) => {
-    const cell = event.target.closest?.(".grid-cell");
-    const target = cell && itemForCell(cell);
-    if (!draggedItem || !target) return;
-    event.preventDefault();
-    grid.swapItems(draggedItem, target);
-    suppressClickUntil = Date.now() + 350;
-    draggedItem = null;
-});
-gridEl.addEventListener("dragend", () => { draggedItem = null; });
+// Only gallery cards use native drag and drop. The grid handles movement with pointer capture.
+gridEl.addEventListener("dragstart", event => event.preventDefault());
 
 window.mediaAPI.onCloseRequest(async () => {
     if (persistence.busy || !decisionDialog.hidden) {
@@ -2079,6 +2510,7 @@ window.mediaAPI.onCloseRequest(async () => {
         return;
     }
     if (!persistence.dirty) {
+        window.studio?.saveSession();
         releaseIgnoredGallery();
         await window.mediaAPI.resolveClose("discard");
         return;
@@ -2098,6 +2530,7 @@ window.mediaAPI.onCloseRequest(async () => {
         await window.mediaAPI.resolveClose("cancel");
         return;
     }
+    if (action === "save") window.studio?.saveSession();
     releaseIgnoredGallery();
     await window.mediaAPI.resolveClose(action === "discard" ? "discard" : "saved");
 });
@@ -2113,7 +2546,7 @@ document.addEventListener("keydown", (e) => {
         e.preventDefault();
         return;
     }
-    if (e.target.matches?.("input, textarea, select, button, [contenteditable='true']")) return;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.target.matches?.("input, textarea, select, button, [contenteditable='true']")) return;
     switch (e.key) {
         case "s":
         case "S":
