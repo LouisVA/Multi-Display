@@ -43,10 +43,7 @@ fn paused_gif_and_exports_share_the_displayed_frame() {
     }
     assert_eq!(app.library.pictures.len(), 1);
     assert!(app.players.is_empty());
-    assert_eq!(
-        app.picture(0).unwrap().texture.id(),
-        app.picture(1).unwrap().texture.id()
-    );
+    assert_eq!(app.picture(0).unwrap().id(), app.picture(1).unwrap().id());
     assert_eq!(*app.compose([64, 32]).get_pixel(16, 16), red);
     app.wall.paused = true;
     app.tick(&ctx, 0.12);
@@ -54,7 +51,7 @@ fn paused_gif_and_exports_share_the_displayed_frame() {
     app.wall.paused = false;
     for colour in [green, red] {
         app.tick(&ctx, 0.1);
-        while *app.picture(0).unwrap().pixels.get_pixel(0, 0) != colour {
+        while *app.picture(0).unwrap().pixels().get_pixel(0, 0) != colour {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(1));
             app.tick(&ctx, 0.);

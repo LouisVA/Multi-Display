@@ -26,14 +26,16 @@ The npm commands are convenience scripts. The application does not load JavaScri
 - `rust/app.rs` and `rust/app/` handle window updates, settings, tile input, playback and export controls.
 - `rust/wall.rs` holds the editable state, file selection rules, crop memory and undo history.
 - `rust/layout.rs` stores edges as fractions of the viewport. Smart layout compares horizontal and vertical bands. It gives priority to avoiding severe crops. Cancelling a job drops its result channel and signals the worker to stop.
-- `rust/media.rs` uses four background workers. The app requests visible files first. Shape filters can request more dimensions. The disk cache keeps up to 2,000 entries. The app checks file size and modification time on rescan. Each playing video has its own decoder and bounded frame queue.
+- `rust/media.rs` uses four background workers. The app requests visible files first. Shape filters can request more dimensions. The disk cache keeps up to 2,000 entries. The app checks file size and modification time on rescan. Software playback uses FFmpeg with a bounded frame queue.
+- `rust/gpu.rs` uses [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-onvideostreamtick) for compatible MP4, MOV, M4V, AVI and MKV files. The engine handles the playback clock, decoding and audio. It transfers new frames to a Direct3D 11 texture. The OpenGL renderer shares the texture through WGL. Only exports read pixels back to the CPU. Driver or playback errors switch the tile to FFmpeg.
+- An idle grid waits up to 750 ms before it checks for changes. Input and GIF deadlines can wake it earlier. Pending work, playing video, transitions and recording use shorter deadlines.
 - `rust/animation.rs` decodes GIFs in a background thread. Tiles that show the same GIF share a decoder. It queues up to two frames and stops when the grid releases the image.
 - `rust/output.rs` composes grid pixels for PNG and silent WebM output. `rust/display.rs` handles display changes and the Windows wireless picker.
 - `rust/store.rs` scans sources and saves files with a temporary file and atomic replacement. A file lock serializes changes from multiple windows. `rust/legacy.rs` reads version 1 layout files without writing to the original location.
 
 ## Verification
 
-Run the checks from the repository root.
+Run the checks from the repository root. The optional GPU test below requires a Windows desktop.
 
 ```powershell
 cargo fmt --check
@@ -42,6 +44,17 @@ cargo test --release --locked
 npm run benchmark -- --prepare-only
 npm run benchmark
 ```
+
+To check the GPU path, use an FFmpeg build with the `libx264` encoder to generate a test video. The following test requires a compatible video driver. It checks the displayed colours through the export path, pause, seek and looping. It fails if the app switches to software playback.
+
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+ffmpeg -f lavfi -i "testsrc2=s=1280x720:r=30" -t 10 -c:v libx264 -preset veryfast -b:v 1900k -pix_fmt yuv420p -an out/testsrc2.mp4
+$env:MULTI_DISPLAY_TEST_MP4 = (Resolve-Path out/testsrc2.mp4).Path
+cargo test --release --locked -- --include-ignored
+```
+
+Set `MULTI_DISPLAY_TRACE_PLAYBACK=1` and redirect standard error to record tile counts, video positions, loop counts and cumulative frame transfers. The native flag identifies the Windows playback path. Use the Windows GPU engine counters to confirm hardware decoding. A transfer count measures frames ready for drawing. It cannot confirm what the display physically presented.
 
 The tests use the original `tests/layout-cases.json` fixtures to check full coverage and crop quality for both initial and refreshed grids. They also check mixed aspect ratios, resizing, merging, zoom, rotation, folder recursion, concurrent writes, corrupt stores and conversion of a version 1 layout.
 

@@ -59,11 +59,11 @@ impl App {
                 let [x, y, w, h] = c.bounds(
                     rect.width(),
                     rect.height(),
-                    pic.pixels.width() as f32 / pic.pixels.height() as f32,
+                    pic.aspect(),
                     self.wall.settings.fit,
                 );
                 p.image(
-                    pic.texture.id(),
+                    pic.id(),
                     Rect::from_min_size(rect.min + vec2(x, y), vec2(w, h)),
                     Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                     Color32::WHITE,

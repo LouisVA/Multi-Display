@@ -98,20 +98,23 @@ impl App {
             let duration = self.library.info.get(p).map_or(0., |m| m.duration);
             ui.collapsing("Video controls", |ui| {
                 let v = &mut t.video;
-                ui.checkbox(&mut v.paused, "Paused");
+                if ui.checkbox(&mut v.paused, "Paused").changed() {
+                    ui.ctx().request_repaint();
+                }
                 ui.checkbox(&mut v.muted, "Muted");
                 if ui
                     .add(Slider::new(&mut v.time, 0.0..=duration).text("Position (s)"))
                     .changed()
                 {
-                    self.players.remove(&i);
+                    Player::seek(&mut self.players, i, v.time);
+                    ui.ctx().request_repaint();
                 }
                 ui.add(Slider::new(&mut v.speed, 0.25..=4.).text("Speed"));
                 ui.add(Slider::new(&mut v.start, 0.0..=duration).text("Loop start"));
                 ui.add(Slider::new(&mut v.end, 0.0..=duration).text("Loop end"));
                 if v.end > v.start && v.time < v.start {
                     v.time = v.start;
-                    self.players.remove(&i);
+                    Player::seek(&mut self.players, i, v.time);
                 }
                 if ui.button("Clear loop").clicked() {
                     v.start = 0.;
@@ -257,11 +260,11 @@ impl App {
                                     .preview
                                     .as_ref()
                                     .filter(|v| v.path == *path)
-                                    .and_then(|v| v.frame.as_ref())
-                                    .unwrap_or(pic);
+                                    .and_then(Player::view)
+                                    .map_or_else(|| pic.texture.id(), |v| v.id());
                                 ui.add_sized(
                                     size,
-                                    ImageButton::new((texture.texture.id(), size))
+                                    ImageButton::new((texture, size))
                                         .sense(Sense::click_and_drag()),
                                 )
                             } else {
@@ -308,14 +311,15 @@ impl App {
                 self.preview = Player::open(&p, info, 192, 0.).ok()
             }
             if let Some(v) = self.preview.as_mut() {
-                v.update(
+                let _ = v.update(
                     ui.ctx(),
-                    &Playback {
+                    &mut Playback {
                         time: v.position + 1. / 30.,
                         ..Default::default()
                     },
                     true,
-                )
+                    0.,
+                );
             }
         } else {
             self.preview = None

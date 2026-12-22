@@ -225,7 +225,7 @@ type Reply = (
 pub struct Library {
     tx: Sender<Request>,
     rx: Receiver<Reply>,
-    pending: HashSet<(PathBuf, u32)>,
+    pub(crate) pending: HashSet<(PathBuf, u32)>,
     pub failed: HashSet<PathBuf>,
     pub info: HashMap<PathBuf, Info>,
     pub pictures: HashMap<(PathBuf, u32), Picture>,
@@ -330,6 +330,11 @@ impl Library {
             }
             if let Some((img, animation)) = img {
                 let mut picture = Picture::upload(ctx, img);
+                // New pictures missed the advance pass above. Schedule the
+                // first GIF deadline before the idle grid goes to sleep.
+                if !paused && let Some(stream) = &animation {
+                    ctx.request_repaint_after(stream.wake_after());
+                }
                 picture.animation = animation;
                 self.pictures.insert((p, limit), picture);
             } else if m.is_none() || limit > 0 {
@@ -348,18 +353,93 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
-pub struct Player {
-    pub path: PathBuf,
-    pub frame: Option<Picture>,
+pub enum View<'a> {
+    Image(&'a Picture),
+    #[cfg(windows)]
+    Video(&'a crate::gpu::Surface),
+}
+impl<'a> View<'a> {
+    pub fn id(&self) -> eframe::egui::TextureId {
+        match self {
+            Self::Image(pic) => pic.texture.id(),
+            #[cfg(windows)]
+            Self::Video(surface) => surface.id(),
+        }
+    }
+    pub fn aspect(&self) -> f32 {
+        let (w, h) = match self {
+            Self::Image(pic) => pic.pixels.dimensions(),
+            #[cfg(windows)]
+            Self::Video(surface) => surface.size,
+        };
+        w as f32 / h as f32
+    }
+    pub fn pixels(&self) -> std::borrow::Cow<'a, RgbaImage> {
+        match self {
+            Self::Image(pic) => std::borrow::Cow::Borrowed(&pic.pixels),
+            #[cfg(windows)]
+            Self::Video(surface) => std::borrow::Cow::Owned(surface.read()),
+        }
+    }
+}
+
+struct Software {
     _video: Process,
     rx: Receiver<RgbaImage>,
     audio: Option<Process>,
     rate: f32,
+    frame: Option<Picture>,
+}
+enum Backend {
+    Software(Software),
+    #[cfg(windows)]
+    Windows(crate::gpu::Video),
+}
+pub struct Player {
+    pub path: PathBuf,
+    backend: Backend,
+    software_frames: u64,
     pub position: f32,
     pub ended: bool,
     pub loops: u64,
 }
 impl Player {
+    pub fn frames(&self) -> u64 {
+        match &self.backend {
+            Backend::Software(_) => self.software_frames,
+            #[cfg(windows)]
+            Backend::Windows(video) => video.frames,
+        }
+    }
+    pub fn native(&self) -> bool {
+        !matches!(self.backend, Backend::Software(_))
+    }
+    pub fn view(&self) -> Option<View<'_>> {
+        match &self.backend {
+            Backend::Software(s) => s.frame.as_ref().map(View::Image),
+            #[cfg(windows)]
+            Backend::Windows(video) => video.surface().map(View::Video),
+        }
+    }
+    #[cfg(windows)]
+    pub fn accelerated(
+        runtime: &crate::gpu::Runtime,
+        frame: &mut eframe::Frame,
+        path: &Path,
+        info: Info,
+        limit: u32,
+        at: f32,
+    ) -> Option<Self> {
+        let video = runtime.open(frame, path, scaled(info, limit), at)?;
+        Some(Self {
+            path: path.to_owned(),
+            backend: Backend::Windows(video),
+            software_frames: 0,
+            position: at,
+            ended: false,
+            loops: 0,
+        })
+    }
     pub fn open(path: &Path, info: Info, limit: u32, at: f32) -> io::Result<Self> {
         let (w, h) = scaled(info, limit);
         let mut child = decoder(path, w, h, at, false, info.duration > 0.)?;
@@ -375,28 +455,70 @@ impl Player {
         });
         Ok(Self {
             path: path.to_owned(),
-            _video: Process(child),
-            rx,
-            frame: None,
+            backend: Backend::Software(Software {
+                _video: Process(child),
+                rx,
+                frame: None,
+                audio: None,
+                rate: 1.,
+            }),
+            software_frames: 0,
             position: at,
             loops: 0,
             ended: false,
-            audio: None,
-            rate: 1.,
         })
     }
-    pub fn wrap(&mut self, duration: f32) {
-        self.position -= duration;
-        self.loops += 1;
-        self.audio = None;
+    // Keep the decoder, audio clock and shared texture when moving within
+    // a file. The FFmpeg pipe has no seek command, so recreate only that path.
+    pub fn seek(players: &mut HashMap<usize, Self>, index: usize, time: f32) {
+        if let Some(player) = players.get_mut(&index) {
+            match &mut player.backend {
+                Backend::Software(_) => {
+                    players.remove(&index);
+                }
+                #[cfg(windows)]
+                Backend::Windows(video) => {
+                    video.seek(time);
+                    player.position = time;
+                    player.ended = false;
+                }
+            }
+        }
     }
-    pub fn update(&mut self, ctx: &Context, p: &Playback, paused: bool) {
-        if self.frame.is_none() || self.position + 1. / 30. <= p.time {
+    pub fn wrap(&mut self, duration: f32) {
+        self.position = (self.position - duration).max(0.);
+        self.ended = false;
+        self.loops += 1;
+        match &mut self.backend {
+            Backend::Software(s) => s.audio = None,
+            #[cfg(windows)]
+            Backend::Windows(video) => video.seek(0.),
+        }
+    }
+    pub fn update(
+        &mut self,
+        ctx: &Context,
+        p: &mut Playback,
+        paused: bool,
+        dt: f32,
+    ) -> io::Result<()> {
+        let s = match &mut self.backend {
+            Backend::Software(s) => s,
+            #[cfg(windows)]
+            Backend::Windows(video) => {
+                let (time, ended) = video.update(p, paused).map_err(io::Error::other)?;
+                p.time = time;
+                self.position = time;
+                self.ended = ended;
+                return Ok(());
+            }
+        };
+        if s.frame.is_none() || self.position + 1. / 30. <= p.time {
             let mut latest = None;
             loop {
-                match self.rx.try_recv() {
+                match s.rx.try_recv() {
                     Ok(img) => {
-                        if latest.is_some() || self.frame.is_some() {
+                        if latest.is_some() || s.frame.is_some() {
                             self.position += 1. / 30.
                         }
                         latest = Some(img);
@@ -412,15 +534,16 @@ impl Player {
                 }
             }
             if let Some(img) = latest {
-                self.frame = Some(Picture::upload(ctx, img))
+                self.software_frames += 1;
+                s.frame = Some(Picture::upload(ctx, img))
             }
         }
-        if paused || p.muted || p.paused || self.rate != p.speed {
-            self.audio = None;
+        if paused || p.muted || p.paused || s.rate != p.speed {
+            s.audio = None;
         }
-        if !paused && !p.muted && !p.paused && self.audio.is_none() && self.frame.is_some() {
-            self.rate = p.speed;
-            self.audio = tool("ffplay")
+        if !paused && !p.muted && !p.paused && s.audio.is_none() && s.frame.is_some() {
+            s.rate = p.speed;
+            s.audio = tool("ffplay")
                 .args([
                     "-nodisp",
                     "-autoexit",
@@ -434,5 +557,9 @@ impl Player {
                 .ok()
                 .map(Process)
         }
+        if !paused && !p.paused && s.frame.is_some() {
+            p.time += dt * p.speed;
+        }
+        Ok(())
     }
 }

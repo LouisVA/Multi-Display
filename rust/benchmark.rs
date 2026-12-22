@@ -250,7 +250,7 @@ impl Suite {
             }
             4 => {
                 if self.stage == 0 {
-                    let img = &a.picture(0)?.pixels;
+                    let img = a.picture(0)?.pixels();
                     assert_eq!(img.dimensions(), (48, 32));
                     assert!(img.get_pixel(0, 0)[2] > 200);
                     self.stage = 4;

@@ -39,6 +39,8 @@ Use **Crop and position** to select Crop or Fit and adjust the framing. Enable *
 
 ## Playback and output
 
+On Windows, the app uses the graphics processor for compatible videos when the driver supports sharing Direct3D 11 textures with OpenGL. If Windows cannot play a file this way, the app automatically uses the bundled FFmpeg tools. The grid slows its refresh rate when the tiles are still or paused.
+
 GIFs play in the grid and on the mirrored display. Press Space to pause or resume the grid. Gallery thumbnails stay still. PNG captures the current frame. WebM records the animation.
 
 **Static** keeps the current files. **Slideshow** changes unlocked files. **Dynamic** also rearranges automatic grids. **Shuffle unlocked** works while paused.

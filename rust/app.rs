@@ -1,7 +1,7 @@
 use crate::{
     display::Displays,
     layout::{self, Mode},
-    media::{Library, Picture, Player},
+    media::{Library, Player, View},
     output::Recording,
     store::{self, Preset, Store},
     wall::*,
@@ -31,6 +31,8 @@ pub struct App {
     pub pool: Pool,
     pub library: Library,
     pub players: HashMap<usize, Player>,
+    #[cfg(windows)]
+    gpu: crate::gpu::Runtime,
     pub store: Store,
     pub history: History,
     pub viewport: [f32; 2],
@@ -72,6 +74,7 @@ pub struct App {
     preview: Option<Player>,
     transition: Option<(Instant, Vec<layout::Area>)>,
     pub bench: Option<crate::benchmark::Suite>,
+    playback_trace: Option<(Instant, u64)>,
 }
 impl App {
     pub fn new(root: PathBuf, session: bool) -> Self {
@@ -84,6 +87,8 @@ impl App {
             },
             library: Library::new(&root.join("dimensions.json")),
             players: HashMap::new(),
+            #[cfg(windows)]
+            gpu: Default::default(),
             store: Store(root),
             history: History::default(),
             viewport: [1280., 800.],
@@ -125,6 +130,8 @@ impl App {
             preview: None,
             transition: None,
             bench: None,
+            playback_trace: std::env::var_os("MULTI_DISPLAY_TRACE_PLAYBACK")
+                .map(|_| (Instant::now(), 0)),
         }
     }
     fn note(&mut self, result: io::Result<()>) {
@@ -325,19 +332,18 @@ impl App {
             _ => 640,
         }
     }
-    pub fn picture(&self, i: usize) -> Option<&Picture> {
+    pub fn picture(&self, i: usize) -> Option<View<'_>> {
         let p = self.wall.tiles[i].file.as_ref()?;
         if kind(p) == Some(Kind::Video) {
-            self.players
-                .get(&i)
-                .filter(|v| v.path == *p)?
-                .frame
-                .as_ref()
+            self.players.get(&i).filter(|v| v.path == *p)?.view()
         } else {
-            self.library.pictures.get(&(p.clone(), self.limit()))
+            self.library
+                .pictures
+                .get(&(p.clone(), self.limit()))
+                .map(View::Image)
         }
     }
-    fn playback(&mut self, ctx: &egui::Context, dt: f32) {
+    fn playback(&mut self, ctx: &egui::Context, dt: f32, mut frame: Option<&mut eframe::Frame>) {
         let limit = self.limit();
         let s = &self.wall.settings;
         let mut rotate = vec![];
@@ -371,7 +377,7 @@ impl App {
                 if self.players.get(&i).is_some_and(|player| {
                     player.position > v.time + 0.05 || v.time > player.position + 1.
                 }) {
-                    self.players.remove(&i);
+                    Player::seek(&mut self.players, i, v.time);
                 }
                 if let std::collections::hash_map::Entry::Vacant(slot) = self.players.entry(i) {
                     if s.random_start
@@ -382,7 +388,17 @@ impl App {
                     {
                         v.time = rand::rng().random_range(0.0..meta.duration - 5.)
                     }
-                    match Player::open(p, meta, limit, v.time) {
+                    let accelerated = frame.as_deref_mut().and_then(|_frame| {
+                        #[cfg(windows)]
+                        {
+                            Player::accelerated(&self.gpu, _frame, p, meta, limit, v.time)
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            None
+                        }
+                    });
+                    match accelerated.map_or_else(|| Player::open(p, meta, limit, v.time), Ok) {
                         Ok(player) => {
                             slot.insert(player);
                         }
@@ -394,31 +410,41 @@ impl App {
                     }
                 }
                 let player = self.players.get_mut(&i).unwrap();
-                player.update(ctx, v, self.wall.paused);
+                if let Err(error) = player.update(ctx, v, self.wall.paused, dt.min(0.15)) {
+                    eprintln!("Switching to FFmpeg: {error}");
+                    match Player::open(p, meta, limit, v.time) {
+                        Ok(software) => *player = software,
+                        Err(e) => {
+                            self.message = format!("Cannot start FFmpeg. {e}");
+                            self.library.failed.insert(p.clone());
+                            self.players.remove(&i);
+                        }
+                    }
+                    continue;
+                }
                 if self.wall.paused || v.paused {
                     continue;
                 }
-                if player.ended && player.frame.is_none() {
+                if player.ended && player.view().is_none() {
                     self.library.failed.insert(p.clone());
                     self.players.remove(&i);
                     continue;
                 }
-                if player.frame.is_none() {
+                if player.view().is_none() {
                     continue;
                 }
-                v.time += dt * v.speed;
                 let section = v.end > v.start;
                 let full_end = meta.duration > 0. && v.time >= meta.duration;
                 if player.ended || full_end || (section && v.time >= v.end) {
                     if !fixed && !section && !s.video_loop && interval == 0 {
                         rotate.push(i)
                     }
-                    if full_end && !section && !player.ended {
-                        v.time -= meta.duration;
+                    if !section && (full_end && !player.ended || player.native()) {
+                        v.time = (v.time - meta.duration).max(0.);
                         player.wrap(meta.duration);
                     } else {
                         v.time = if section { v.start } else { 0. };
-                        self.players.remove(&i);
+                        Player::seek(&mut self.players, i, v.time);
                     }
                 }
                 if section || interval == 0 {
@@ -457,7 +483,65 @@ impl App {
             }
         }
     }
+    // Opt-in process diagnostics. No paths or media contents are logged.
+    fn trace(&mut self) {
+        let Some((start, last)) = &mut self.playback_trace else {
+            return;
+        };
+        let ms = start.elapsed().as_millis() as u64;
+        if ms < *last + 1000 {
+            return;
+        }
+        *last = ms;
+        let mut videos = Vec::new();
+        for (i, p) in &self.players {
+            videos.push(serde_json::json!({"tile":i,"native":p.native(),"frames":p.frames(),"position":p.position,"loops":p.loops}));
+        }
+        let visible = (0..self.wall.tiles.len())
+            .filter(|&i| self.picture(i).is_some())
+            .count();
+        eprintln!(
+            "{}",
+            serde_json::json!({"ms":ms, "visible":visible, "videos":videos})
+        );
+    }
+    fn wake_ms(&self) -> u64 {
+        if self.bench.is_some() {
+            return 2;
+        }
+        if self.recording.is_some()
+            || self.transition.is_some()
+            || self.preview.is_some()
+            || self.players.iter().any(|(i, player)| {
+                player.view().is_none()
+                    || !self.wall.paused && self.wall.tiles.get(*i).is_some_and(|t| !t.video.paused)
+            })
+        {
+            return 12;
+        }
+        if self.loading.is_some() || self.job.is_some() || !self.library.pending.is_empty() {
+            return 16;
+        }
+        // Input and GIF frame deadlines wake egui independently. Only the
+        // file watcher and monitor list require polling on an idle grid.
+        let mut delay = 750;
+        if !self.wall.paused && self.wall.settings.play != Play::Static {
+            for tile in self.wall.tiles.iter().filter(|t| !t.locked) {
+                let interval = if tile.rules.seconds == 0 {
+                    self.wall.settings.seconds
+                } else {
+                    tile.rules.seconds as f32
+                };
+                delay = delay.min(((interval - tile.elapsed) * 1000.).max(16.) as u64);
+            }
+        }
+        delay
+    }
+    #[cfg(test)]
     pub fn tick(&mut self, ctx: &egui::Context, dt: f32) {
+        self.tick_frame(ctx, dt, None)
+    }
+    fn tick_frame(&mut self, ctx: &egui::Context, dt: f32, frame: Option<&mut eframe::Frame>) {
         if self.bench.is_none() && self.last_poll.elapsed().as_millis() > 750 {
             self.last_poll = Instant::now();
             if let Ok(screens) = crate::display::screens() {
@@ -501,7 +585,7 @@ impl App {
                 self.fill()
             }
         }
-        self.playback(ctx, dt);
+        self.playback(ctx, dt, frame);
         if self.layout_needed && self.loading.is_none() {
             self.start_layout()
         }
@@ -522,8 +606,8 @@ impl eframe::App for App {
             suite.input(input, self.viewport);
         }
     }
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let dt = ctx.input(|i| i.unstable_dt.min(0.15));
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let dt = ctx.input(|i| i.unstable_dt.min(1.));
         self.viewport = ctx.screen_rect().size().into();
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
             self.last_move = Instant::now();
@@ -536,7 +620,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)
             }
         }
-        self.tick(ctx, dt);
+        self.tick_frame(ctx, dt, Some(frame));
         if self.menu.is_none() {
             self.preview = None;
             self.gallery_drag = None
@@ -546,23 +630,25 @@ impl eframe::App for App {
         }) {
             self.transition = None
         }
+        let paused = self.wall.paused;
         self.canvas(ctx);
         self.controls(ctx);
+        // Controls run after playback. Apply the new pause state before
+        // switching to the longer idle delay.
+        if self.wall.paused != paused {
+            ctx.request_repaint();
+        }
         self.mirror(ctx);
         self.record();
+        self.trace();
         if let Some(mut bench) = self.bench.take() {
             bench.step(self, ctx);
             self.bench = Some(bench)
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(if self.bench.is_some() {
-            2
-        } else if self.players.is_empty() && self.recording.is_none() && self.transition.is_none() {
-            40
-        } else {
-            12
-        }));
+        ctx.request_repaint_after(std::time::Duration::from_millis(self.wake_ms()));
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.players.clear();
         self.recording.take();
         if self.session && !self.wall.tiles.is_empty() {
             let _ = self.remember();
@@ -573,3 +659,29 @@ impl eframe::App for App {
 }
 mod export;
 mod tile;
+#[cfg(all(test, windows))]
+mod video_test;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idle_grid_sleeps_until_rotation_or_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().into(), false);
+        app.wall.grid(2, app.viewport);
+        app.wall.settings.seconds = 10.;
+        app.wall.tiles[0].elapsed = 9.75;
+        assert_eq!(app.wake_ms(), 250);
+        app.wall.paused = true;
+        assert_eq!(app.wake_ms(), 750);
+        app.wall.paused = false;
+        app.wall.tiles[0].locked = true;
+        assert_eq!(app.wake_ms(), 750);
+        app.wall.tiles[0].locked = false;
+        app.wall.settings.play = Play::Static;
+        assert_eq!(app.wake_ms(), 750);
+        app.transition = Some((Instant::now(), vec![]));
+        assert_eq!(app.wake_ms(), 12);
+    }
+}

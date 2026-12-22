@@ -3,6 +3,8 @@ mod animation;
 mod app;
 mod benchmark;
 mod display;
+#[cfg(windows)]
+mod gpu;
 mod layout;
 mod legacy;
 mod media;

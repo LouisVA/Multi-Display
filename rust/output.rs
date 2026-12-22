@@ -82,7 +82,7 @@ impl App {
         let gap = self.wall.settings.gap * w as f32 / self.viewport[0];
         for (i, t) in self.wall.tiles.iter().enumerate() {
             let Some(pic) = self.picture(i) else { continue };
-            let img = &pic.pixels;
+            let img = pic.pixels();
             let a = t.area;
             let x0 = (a.left * (w as f32 + gap)).round() as u32;
             let y0 = (a.top * (h as f32 + gap)).round() as u32;
