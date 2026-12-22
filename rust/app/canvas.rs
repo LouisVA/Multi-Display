@@ -1,0 +1,539 @@
+use super::*;
+use crate::layout::Area as Bounds;
+use eframe::egui::{Area as Overlay, *};
+
+pub(super) enum Drag {
+    Edge(usize, bool, Vec<Bounds>, Pos2),
+    Pan(usize),
+    Swap(usize),
+}
+const ACCENT: Color32 = Color32::from_rgb(98, 226, 194);
+fn frame(a: Bounds, rect: Rect, gap: f32) -> Rect {
+    let v = rect.size() + Vec2::splat(gap);
+    Rect::from_min_max(
+        rect.min + vec2(a.left * v.x, a.top * v.y),
+        rect.min + vec2(a.right * v.x - gap, a.bottom * v.y - gap),
+    )
+}
+impl App {
+    fn draw(&self, ctx: &Context, output: bool) {
+        let painter = ctx.layer_painter(LayerId::background());
+        let screen = ctx.screen_rect();
+        painter.rect_filled(screen, 0., Color32::BLACK);
+        for (i, t) in self.wall.tiles.iter().enumerate() {
+            if self.spot.is_some_and(|j| j != i) && !output {
+                continue;
+            }
+            let spotlight = self.spot == Some(i) && !output;
+            let rect = if spotlight {
+                screen
+            } else {
+                frame(t.area, screen, self.wall.settings.gap)
+            };
+            let rect = if let Some((start, areas)) = &self.transition
+                && !spotlight
+                && i < areas.len()
+            {
+                let prev = frame(areas[i], screen, self.wall.settings.gap);
+                let alpha = 1. - (1. - (start.elapsed().as_secs_f32() / 0.45).min(1.)).powi(3);
+                Rect::from_min_max(
+                    prev.min.lerp(rect.min, alpha),
+                    prev.max.lerp(rect.max, alpha),
+                )
+            } else {
+                rect
+            };
+            if !rect.is_positive() {
+                continue;
+            }
+            let p = painter.with_clip_rect(rect);
+            if let Some(pic) = self.picture(i) {
+                let c = if spotlight {
+                    Crop {
+                        fit: Some(true),
+                        ..Default::default()
+                    }
+                } else {
+                    t.crop.clone()
+                };
+                let [x, y, w, h] = c.bounds(
+                    rect.width(),
+                    rect.height(),
+                    pic.pixels.width() as f32 / pic.pixels.height() as f32,
+                    self.wall.settings.fit,
+                );
+                p.image(
+                    pic.texture.id(),
+                    Rect::from_min_size(rect.min + vec2(x, y), vec2(w, h)),
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+            } else if !output {
+                p.rect_filled(rect, 0., Color32::from_rgb(21, 24, 31));
+                let label = match &t.file {
+                    None => "Drop a file",
+                    Some(path) if self.library.failed.contains(path) => {
+                        "File missing or unreadable"
+                    }
+                    _ => "Loading…",
+                };
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(14.),
+                    Color32::GRAY,
+                );
+            }
+            if output {
+                continue;
+            }
+            if t.locked {
+                p.rect_filled(
+                    Rect::from_min_size(rect.min + vec2(8., 8.), vec2(58., 22.)),
+                    5.,
+                    Color32::from_black_alpha(185),
+                );
+                p.text(
+                    rect.min + vec2(37., 19.),
+                    Align2::CENTER_CENTER,
+                    "Locked",
+                    FontId::proportional(12.),
+                    Color32::WHITE,
+                );
+            }
+            if (self.keyboard && self.focus == i)
+                || self.merge.contains(&i)
+                || self.swap == Some(i)
+                || (self.swap.is_some() || self.gallery_drag.is_some()) && self.hover == Some(i)
+            {
+                p.rect_stroke(rect, 0., Stroke::new(4_f32, ACCENT), StrokeKind::Inside);
+            }
+        }
+    }
+    pub(super) fn mirror(&self, ctx: &Context) {
+        if let Some(s) = &self.displays.mirror {
+            let scale = ctx.pixels_per_point();
+            let view = ViewportBuilder::default()
+                .with_title("Multi-Display Output")
+                .with_active(false)
+                .with_decorations(false)
+                .with_position(pos2(s.x as f32 / scale, s.y as f32 / scale))
+                .with_inner_size(vec2(s.width as f32 / scale, s.height as f32 / scale))
+                .with_fullscreen(true);
+            ctx.show_viewport_immediate(ViewportId::from_hash_of(&s.key), view, |other, _| {
+                self.draw(other, true)
+            });
+        }
+    }
+    fn toggle_lock(&mut self, i: usize) {
+        self.edit();
+        if self.wall.tiles[i]
+            .file
+            .as_ref()
+            .is_none_or(|p| self.library.failed.contains(p))
+        {
+            self.next(i);
+            self.wall.tiles[i].locked = true
+        } else {
+            self.wall.tiles[i].locked ^= true
+        }
+    }
+    fn click(&mut self, i: usize, ctrl: bool) {
+        if let Some(a) = self.swap.take() {
+            if a != i {
+                self.edit();
+                self.wall.swap(a, i)
+            }
+            return;
+        }
+        if ctrl || !self.merge.is_empty() {
+            if self.merge.is_empty() {
+                self.merge.push(i);
+                return;
+            }
+            if self.merge.contains(&i) {
+                self.merge.clear();
+                return;
+            }
+            self.merge.push(i);
+            match self.wall.merge_bounds(&self.merge) {
+                None => {
+                    self.merge.pop();
+                }
+                Some((_, true)) => {
+                    self.edit();
+                    self.wall.merge(&self.merge);
+                    self.job = None;
+                    self.layout_needed = false;
+                    self.cancel_selection()
+                }
+                _ => {}
+            }
+        }
+    }
+    fn shortcuts(&mut self, ctx: &Context) {
+        let key = |key| ctx.input(|i| i.key_pressed(key));
+        if key(Key::Escape) {
+            self.settings = false;
+            self.guide = false;
+            self.cancel_selection();
+            return;
+        }
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        if key(Key::S) {
+            self.settings ^= true;
+            self.menu = None
+        }
+        if key(Key::F) {
+            self.fullscreen ^= true;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen))
+        }
+        if key(Key::Questionmark) {
+            self.guide ^= true
+        }
+        if self.wall.tiles.is_empty() {
+            return;
+        }
+        if key(Key::Space) {
+            self.wall.paused ^= true
+        }
+        if ctx.input(|i| i.modifiers.command) {
+            if key(Key::Z) {
+                self.travel(false)
+            }
+            if key(Key::Y) {
+                self.travel(true)
+            }
+        }
+        if key(Key::Tab) {
+            self.focus = if self.keyboard {
+                (self.focus + 1) % self.wall.tiles.len()
+            } else {
+                0
+            };
+            self.keyboard = true;
+            self.last_move = Instant::now()
+        }
+        if self.wall.tiles.is_empty() {
+            return;
+        }
+        let i = if self.keyboard {
+            self.focus
+        } else {
+            self.hover.unwrap_or(self.focus)
+        }
+        .min(self.wall.tiles.len() - 1);
+        if key(Key::Enter) {
+            self.toggle_lock(i)
+        }
+        if key(Key::M) {
+            self.menu = Some(i);
+            self.settings = false
+        }
+        if key(Key::ArrowLeft) || key(Key::ArrowRight) {
+            self.browse(i, key(Key::ArrowLeft))
+        }
+    }
+    fn edge_at(&self, screen: Rect, pos: Pos2) -> Option<(usize, bool, Rect)> {
+        let gap = self.wall.settings.gap;
+        for (i, t) in self.wall.tiles.iter().enumerate() {
+            let r = frame(t.area, screen, gap).expand(gap / 2.);
+            let tol = 5_f32.max(gap / 2.);
+            if t.area.right < 1. && r.y_range().contains(pos.y) && (r.right() - pos.x).abs() < tol {
+                return Some((
+                    i,
+                    false,
+                    Rect::from_center_size(r.right_center(), vec2(4., r.height())),
+                ));
+            }
+            if t.area.bottom < 1. && r.x_range().contains(pos.x) && (r.bottom() - pos.y).abs() < tol
+            {
+                return Some((
+                    i,
+                    true,
+                    Rect::from_center_size(r.center_bottom(), vec2(r.width(), 4.)),
+                ));
+            }
+        }
+        None
+    }
+    pub(super) fn canvas(&mut self, ctx: &Context) {
+        let screen = ctx.screen_rect();
+        let pos = ctx.pointer_hover_pos().unwrap_or(pos2(-100., -100.));
+        let blocked = ctx
+            .layer_id_at(pos)
+            .is_some_and(|l| l.order != Order::Background);
+        self.hover = if blocked {
+            None
+        } else {
+            self.spot.or_else(|| {
+                self.wall
+                    .tiles
+                    .iter()
+                    .position(|t| frame(t.area, screen, self.wall.settings.gap).contains(pos))
+            })
+        };
+        self.shortcuts(ctx);
+        if self.spot.is_some_and(|i| i >= self.wall.tiles.len()) {
+            self.spot = None
+        }
+        self.draw(ctx, false);
+        let files: Vec<_> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .filter(|p| store::regular(p))
+                .collect()
+        });
+        if !files.is_empty() {
+            if self.wall.tiles.is_empty() {
+                self.wall.folders.clear();
+                self.wall.grid(files.len(), self.viewport)
+            }
+            self.edit();
+            self.wall.drop_files(self.hover.unwrap_or(0), files);
+            self.scan();
+        }
+        if self.wall.tiles.is_empty() {
+            return;
+        }
+        let (pointer, mods, scroll) =
+            ctx.input(|i| (i.pointer.clone(), i.modifiers, i.raw_scroll_delta));
+        if let Some(file) = self.gallery_drag.take() {
+            if pointer.primary_down() {
+                self.gallery_drag = Some(file);
+                ctx.set_cursor_icon(CursorIcon::Grabbing)
+            } else if let Some(i) = self.hover {
+                self.edit();
+                let t = &mut self.wall.tiles[i];
+                t.set(Some(file), true);
+                t.locked = true;
+                self.menu = None
+            }
+            return;
+        }
+        if let Some(drag) = self.drag.take() {
+            if pointer.primary_down() {
+                match &drag {
+                    Drag::Edge(i, h, a, start) => {
+                        let size = if *h { screen.height() } else { screen.width() }
+                            + self.wall.settings.gap;
+                        let offset = if *h { pos.y - start.y } else { pos.x - start.x };
+                        self.wall.apply(&layout::resize(
+                            a,
+                            *i,
+                            *h,
+                            offset / size,
+                            (44. + self.wall.settings.gap) / size,
+                            if self.wall.settings.snap && !mods.alt {
+                                7. / size
+                            } else {
+                                0.
+                            },
+                        ));
+                        self.wall.manual = true;
+                    }
+                    Drag::Pan(i) => {
+                        let r = frame(self.wall.tiles[*i].area, screen, self.wall.settings.gap);
+                        let aspect = self.wall.tiles[*i]
+                            .file
+                            .as_ref()
+                            .and_then(|p| self.library.info.get(p))
+                            .map_or(1., |m| m.aspect());
+                        let t = &mut self.wall.tiles[*i];
+                        let [_, _, w, h] =
+                            t.crop
+                                .bounds(r.width(), r.height(), aspect, self.wall.settings.fit);
+                        let d = pointer.delta();
+                        if (r.width() - w).abs() > 0.1 {
+                            t.crop.x = (t.crop.x + d.x / (r.width() - w)).clamp(0., 1.)
+                        }
+                        if (r.height() - h).abs() > 0.1 {
+                            t.crop.y = (t.crop.y + d.y / (r.height() - h)).clamp(0., 1.)
+                        }
+                        t.locked = true;
+                        t.remember();
+                    }
+                    Drag::Swap(_) => {}
+                }
+                self.drag = Some(drag);
+            } else if let Drag::Swap(src) = drag {
+                if let Some(dst) = self.hover.filter(|&j| j != src) {
+                    self.edit();
+                    self.wall.swap(src, dst)
+                }
+                self.swap = None;
+            }
+            return;
+        }
+        if !blocked
+            && self.spot.is_none()
+            && !mods.ctrl
+            && !mods.shift
+            && let Some((i, h, r)) = self.edge_at(screen, pos)
+        {
+            ctx.set_cursor_icon(if h {
+                CursorIcon::ResizeVertical
+            } else {
+                CursorIcon::ResizeHorizontal
+            });
+            ctx.layer_painter(LayerId::background())
+                .rect_filled(r, 2., ACCENT);
+            if pointer.primary_pressed() {
+                self.edit();
+                self.arrange_cancel();
+                self.drag = Some(Drag::Edge(i, h, self.wall.areas(), pos));
+            }
+            return;
+        }
+        let Some(i) = self.hover.filter(|&j| j < self.wall.tiles.len()) else {
+            return;
+        };
+        let r = if self.spot.is_some() {
+            screen
+        } else {
+            frame(self.wall.tiles[i].area, screen, self.wall.settings.gap)
+        };
+        if pointer.secondary_clicked() {
+            self.toggle_lock(i)
+        }
+        if pointer.button_clicked(PointerButton::Middle) {
+            self.edit();
+            let t = &mut self.wall.tiles[i];
+            t.crop = Crop::default();
+            t.remember()
+        }
+        if !mods.ctrl
+            && self.merge.is_empty()
+            && self.swap.is_none()
+            && pointer.button_double_clicked(PointerButton::Primary)
+        {
+            self.spot = if self.spot.is_none() { Some(i) } else { None }
+        } else if pointer.primary_clicked() {
+            self.click(i, mods.ctrl);
+            return;
+        }
+        if pointer.primary_down()
+            && self.spot.is_none()
+            && !mods.ctrl
+            && self.merge.is_empty()
+            && self.swap.is_none()
+            && pointer.is_decidedly_dragging()
+            && !ctx.is_using_pointer()
+        {
+            let i = pointer
+                .press_origin()
+                .and_then(|origin| {
+                    self.wall.tiles.iter().position(|t| {
+                        frame(t.area, screen, self.wall.settings.gap).contains(origin)
+                    })
+                })
+                .unwrap_or(i);
+            if mods.shift {
+                self.swap = Some(i);
+                self.drag = Some(Drag::Swap(i))
+            } else {
+                self.edit();
+                self.drag = Some(Drag::Pan(i))
+            }
+        }
+        if scroll != Vec2::ZERO {
+            if mods.shift {
+                self.browse(i, scroll.x + scroll.y > 0.)
+            } else {
+                self.edit();
+                let t = &mut self.wall.tiles[i];
+                let aspect = t
+                    .file
+                    .as_ref()
+                    .and_then(|p| self.library.info.get(p))
+                    .map_or(1., |m| m.aspect());
+                let b = t
+                    .crop
+                    .bounds(r.width(), r.height(), aspect, self.wall.settings.fit);
+                t.crop.zoom_at(
+                    r.size().into(),
+                    b,
+                    (pos - r.min).into(),
+                    (scroll.y * 0.003).exp(),
+                );
+                t.locked = true;
+                t.remember();
+            }
+        }
+        if !self.merge.is_empty() {
+            let mut group = self.merge.clone();
+            group.push(i);
+            if let Some((a, done)) = self.wall.merge_bounds(&group) {
+                let p = ctx.layer_painter(LayerId::background());
+                p.rect_filled(
+                    frame(a, screen, 0.),
+                    0.,
+                    Color32::from_rgba_unmultiplied(98, 226, 194, 50),
+                );
+                if !done {
+                    p.text(
+                        pos,
+                        Align2::CENTER_BOTTOM,
+                        "Select adjoining tiles to fill the rectangle",
+                        FontId::proportional(16.),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
+    }
+    pub(super) fn toolbar(&mut self, ctx: &Context) {
+        if self.last_move.elapsed().as_secs() >= 3
+            || self.drag.is_some()
+            || self.menu.is_some()
+            || self.settings
+            || self.wall.tiles.is_empty()
+        {
+            return;
+        }
+        let pos = ctx.pointer_hover_pos().unwrap_or(Pos2::ZERO);
+        let index = self
+            .spot
+            .or_else(|| {
+                self.wall.tiles.iter().position(|t| {
+                    frame(t.area, ctx.screen_rect(), self.wall.settings.gap).contains(pos)
+                })
+            })
+            .unwrap_or(self.focus);
+        let Some(t) = self.wall.tiles.get(index) else {
+            return;
+        };
+        let r = if self.spot.is_some() {
+            ctx.screen_rect()
+        } else {
+            frame(t.area, ctx.screen_rect(), self.wall.settings.gap)
+        };
+        Overlay::new(Id::new("tools"))
+            .fixed_pos(r.center_bottom() - vec2(55., 42.))
+            .movable(false)
+            .show(ctx, |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button(" ◀ ").on_hover_text("Previous").clicked() {
+                            self.browse(index, true)
+                        }
+                        if ui.button(" ▶ ").on_hover_text("Next").clicked() {
+                            self.browse(index, false)
+                        }
+                        if ui.button(" ••• ").on_hover_text("Tile options").clicked() {
+                            self.menu = Some(index)
+                        }
+                    })
+                });
+            });
+    }
+    fn arrange_cancel(&mut self) {
+        self.job = None;
+        self.layout_needed = false
+    }
+}

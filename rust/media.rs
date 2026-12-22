@@ -1,0 +1,388 @@
+use crate::{
+    store,
+    wall::{Kind, Playback, kind},
+};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
+use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+
+pub fn tool(name: &str) -> Command {
+    let mut command = Command::new(name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped());
+    command
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub duration: f32,
+    stamp: (u64, u64),
+}
+impl Info {
+    pub fn aspect(self) -> f32 {
+        self.width as f32 / self.height as f32
+    }
+}
+fn stamp(p: &Path) -> Option<(u64, u64)> {
+    let m = p.symlink_metadata().ok()?;
+    Some((
+        m.len(),
+        m.modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos() as u64,
+    ))
+}
+
+fn timed(mut child: Child) -> io::Result<Vec<u8>> {
+    let mut out = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut b = vec![];
+        out.read_to_end(&mut b).map(|_| b)
+    });
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > Duration::from_secs(8) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("Decoder timed out"));
+        }
+        thread::sleep(Duration::from_millis(5))
+    }
+    reader
+        .join()
+        .map_err(|_| io::Error::other("Decoder stopped"))?
+}
+
+fn probe(p: &Path) -> Option<Info> {
+    let stamp = stamp(p)?;
+    let (width, height, duration) = if let Ok((w, h)) = image::image_dimensions(p) {
+        (w, h, 0.)
+    } else {
+        let b = timed(
+            tool("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height:format=duration",
+                    "-of",
+                    "json",
+                ])
+                .arg(p)
+                .spawn()
+                .ok()?,
+        )
+        .ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
+        let s = &v["streams"][0];
+        (
+            s["width"].as_u64()? as u32,
+            s["height"].as_u64()? as u32,
+            v["format"]["duration"]
+                .as_str()
+                .and_then(|d| d.parse().ok())
+                .unwrap_or(0.),
+        )
+    };
+    (width > 0 && height > 0).then_some(Info {
+        width,
+        height,
+        duration,
+        stamp,
+    })
+}
+fn scaled(info: Info, limit: u32) -> (u32, u32) {
+    let scale = (limit as f32 / info.width.max(info.height) as f32).min(1.);
+    (
+        (info.width as f32 * scale).round().max(1.) as u32,
+        (info.height as f32 * scale).round().max(1.) as u32,
+    )
+}
+fn decoder(p: &Path, w: u32, h: u32, at: f32, still: bool, repeat: bool) -> io::Result<Child> {
+    let mut c = tool("ffmpeg");
+    if repeat {
+        c.args(["-stream_loop", "-1"]);
+    }
+    c.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
+        "-ss",
+        &at.to_string(),
+        "-i",
+    ])
+    .arg(p);
+    if still {
+        c.args(["-frames:v", "1"]);
+    }
+    c.args([
+        "-an",
+        "-filter_threads",
+        "1",
+        "-vf",
+        &format!("scale={w}:{h},fps=30"),
+        "-pix_fmt",
+        "rgba",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ])
+    .spawn()
+}
+fn picture(p: &Path, info: Info, limit: u32) -> Option<RgbaImage> {
+    let (w, h) = scaled(info, limit);
+    if kind(p) == Some(Kind::Image)
+        && let Ok(img) = image::open(p)
+    {
+        return Some(if img.width() > limit || img.height() > limit {
+            img.thumbnail(w, h).to_rgba8()
+        } else {
+            img.into_rgba8()
+        });
+    }
+    RgbaImage::from_raw(w, h, timed(decoder(p, w, h, 0., true, false).ok()?).ok()?)
+}
+pub struct Picture {
+    pub pixels: RgbaImage,
+    pub texture: TextureHandle,
+}
+impl Picture {
+    pub fn upload(ctx: &Context, pixels: RgbaImage) -> Self {
+        let img = ColorImage::from_rgba_unmultiplied(
+            [pixels.width() as usize, pixels.height() as usize],
+            pixels.as_raw(),
+        );
+        Self {
+            pixels,
+            texture: ctx.load_texture("media", img, TextureOptions::LINEAR),
+        }
+    }
+}
+
+type Request = (PathBuf, u32, Option<Info>);
+type Reply = (PathBuf, u32, Option<Info>, Option<RgbaImage>);
+pub struct Library {
+    tx: Sender<Request>,
+    rx: Receiver<Reply>,
+    pending: HashSet<(PathBuf, u32)>,
+    pub failed: HashSet<PathBuf>,
+    pub info: HashMap<PathBuf, Info>,
+    pub pictures: HashMap<(PathBuf, u32), Picture>,
+    pub peak: Arc<AtomicUsize>,
+}
+impl Library {
+    pub fn new(cache: &Path) -> Self {
+        let (tx, jobs) = unbounded::<Request>();
+        let (reply, rx) = bounded(8);
+        let peak = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(AtomicUsize::new(0));
+        for _ in 0..4 {
+            let (jobs, reply, peak, active) =
+                (jobs.clone(), reply.clone(), peak.clone(), active.clone());
+            thread::spawn(move || {
+                while let Ok((p, limit, cached)) = jobs.recv() {
+                    let count = active.fetch_add(1, Ordering::Relaxed) + 1;
+                    peak.fetch_max(count, Ordering::Relaxed);
+                    let info = cached
+                        .filter(|m| Some(m.stamp) == stamp(&p))
+                        .or_else(|| probe(&p));
+                    let image = info
+                        .filter(|_| limit > 0)
+                        .and_then(|m| picture(&p, m, limit));
+                    active.fetch_sub(1, Ordering::Relaxed);
+                    if reply.send((p, limit, info, image)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let info: HashMap<PathBuf, Info> = store::read(cache).unwrap_or_default();
+        Self {
+            tx,
+            rx,
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+            pictures: HashMap::new(),
+            info,
+            peak,
+        }
+    }
+    pub fn invalidate(&mut self) {
+        self.info.retain(|p, m| stamp(p) == Some(m.stamp));
+        self.pictures.retain(|(p, _), _| self.info.contains_key(p));
+        self.failed.clear();
+    }
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let entries: HashMap<_, _> = self
+            .info
+            .iter()
+            .filter(|(p, _)| p.as_os_str().len() <= 1024)
+            .take(2000)
+            .collect();
+        store::write(path, &entries)
+    }
+    pub fn request(&mut self, p: &Path, limit: u32) {
+        let key = (p.to_owned(), limit);
+        if self.failed.contains(p)
+            || self.pictures.contains_key(&key)
+            || (limit == 0 && self.info.contains_key(p))
+            || !self.pending.insert(key)
+        {
+            return;
+        }
+        let _ = self
+            .tx
+            .send((p.to_owned(), limit, self.info.get(p).copied()));
+    }
+    pub fn probe_more(&mut self, paths: &[PathBuf]) {
+        let mut available = 8usize.saturating_sub(self.pending.len());
+        for p in paths {
+            if available == 0 {
+                break;
+            }
+            if !self.failed.contains(p) && !self.info.contains_key(p) {
+                self.request(p, 0);
+                available -= 1;
+            }
+        }
+    }
+    pub fn poll(&mut self, ctx: &Context) -> bool {
+        let mut changed = false;
+        while let Ok((p, limit, m, img)) = self.rx.try_recv() {
+            self.pending.remove(&(p.clone(), limit));
+            if let Some(info) = m {
+                self.info.insert(p.clone(), info);
+            }
+            if let Some(img) = img {
+                self.pictures.insert((p, limit), Picture::upload(ctx, img));
+            } else if m.is_none() || limit > 0 {
+                self.failed.insert(p);
+            }
+            changed = true;
+        }
+        changed
+    }
+}
+
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+pub struct Player {
+    pub path: PathBuf,
+    pub frame: Option<Picture>,
+    _video: Process,
+    rx: Receiver<RgbaImage>,
+    audio: Option<Process>,
+    rate: f32,
+    pub position: f32,
+    pub ended: bool,
+    pub loops: u64,
+}
+impl Player {
+    pub fn open(path: &Path, info: Info, limit: u32, at: f32) -> io::Result<Self> {
+        let (w, h) = scaled(info, limit);
+        let mut child = decoder(path, w, h, at, false, info.duration > 0.)?;
+        let mut stream = child.stdout.take().unwrap();
+        let (tx, rx) = bounded(2);
+        thread::spawn(move || {
+            loop {
+                let mut frame = RgbaImage::new(w, h);
+                if stream.read_exact(frame.as_mut()).is_err() || tx.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            path: path.to_owned(),
+            _video: Process(child),
+            rx,
+            frame: None,
+            position: at,
+            loops: 0,
+            ended: false,
+            audio: None,
+            rate: 1.,
+        })
+    }
+    pub fn wrap(&mut self, duration: f32) {
+        self.position -= duration;
+        self.loops += 1;
+        self.audio = None;
+    }
+    pub fn update(&mut self, ctx: &Context, p: &Playback, paused: bool) {
+        if self.frame.is_none() || self.position + 1. / 30. <= p.time {
+            let mut latest = None;
+            loop {
+                match self.rx.try_recv() {
+                    Ok(img) => {
+                        if latest.is_some() || self.frame.is_some() {
+                            self.position += 1. / 30.
+                        }
+                        latest = Some(img);
+                        if self.position + 1. / 30. > p.time {
+                            break;
+                        }
+                    }
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        self.ended = true;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Some(img) = latest {
+                self.frame = Some(Picture::upload(ctx, img))
+            }
+        }
+        if paused || p.muted || p.paused || self.rate != p.speed {
+            self.audio = None;
+        }
+        if !paused && !p.muted && !p.paused && self.audio.is_none() && self.frame.is_some() {
+            self.rate = p.speed;
+            self.audio = tool("ffplay")
+                .args([
+                    "-nodisp",
+                    "-autoexit",
+                    "-ss",
+                    &p.time.to_string(),
+                    "-af",
+                    &format!("atempo={},atempo={}", p.speed.sqrt(), p.speed.sqrt()),
+                ])
+                .arg(&self.path)
+                .spawn()
+                .ok()
+                .map(Process)
+        }
+    }
+}

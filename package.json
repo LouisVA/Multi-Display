@@ -1,39 +1,11 @@
 {
   "name": "multi-display",
   "version": "1.5.0",
-  "description": "Display multiple videos and images simultaneously from a folder",
-  "main": "main.js",
+  "private": true,
   "scripts": {
-    "start": "electron .",
-    "test": "node --test tests/*.test.cjs",
-    "benchmark": "electron tests/electron-runner.cjs",
-    "dist": "electron-builder"
-  },
-  "build": {
-    "appId": "com.multi-display.app",
-    "productName": "Multi-Display",
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "main.js",
-      "preload.js",
-      "src/**/*"
-    ],
-    "asarUnpack": ["src/windows-cast.ps1"],
-    "mac": {
-      "category": "public.app-category.entertainment",
-      "target": "dmg"
-    },
-    "win": {
-      "target": "nsis"
-    },
-    "linux": {
-      "target": "AppImage"
-    }
-  },
-  "devDependencies": {
-    "electron": "^41.1.1",
-    "electron-builder": "^26.8.1"
+    "start": "cargo run --release --locked",
+    "test": "cargo test --release --locked",
+    "benchmark": "cargo build --release --locked && node tests/electron-runner.cjs",
+    "dist": "cargo build --release --locked && node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && makensis installer.nsi"
   }
 }

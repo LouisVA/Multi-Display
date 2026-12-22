@@ -1,0 +1,33 @@
+[package]
+name = "multi-display"
+edition = "2024"
+version = "1.5.0"
+publish = false
+rust-version = "1.89"
+
+[[bin]]
+name = "multi-display"
+path = "rust/main.rs"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow","default_fonts","x11","wayland"] }
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg","png","gif","webp","bmp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rand = "0.9"
+dirs = "6"
+tempfile = "3"
+fs2 = "0.4"
+sha2 = "0.10"
+crossbeam-channel = "0.5"
+notify = "8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Graphics_Gdi","Win32_Devices_Display","Win32_UI_WindowsAndMessaging"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
