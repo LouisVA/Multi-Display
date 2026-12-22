@@ -489,7 +489,7 @@ impl App {
             self.pool.replace(files);
             self.fill();
         }
-        let loaded = self.library.poll(ctx);
+        let loaded = self.library.poll(ctx, dt, self.wall.paused);
         if self
             .wall
             .tiles

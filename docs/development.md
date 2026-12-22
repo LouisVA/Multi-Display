@@ -2,7 +2,7 @@
 
 ## Build on Windows
 
-Install Rust 1.89 or later with the Microsoft compiler tools and a Windows SDK. Put `ffmpeg.exe`, `ffprobe.exe`, and `ffplay.exe` on your `PATH` for video, sound and recording. Build and start the application from the repository root.
+Install Rust 1.89 or later with the Microsoft compiler tools and a Windows SDK. Build and start the application from the repository root.
 
 ```powershell
 cargo build --release --locked
@@ -11,7 +11,13 @@ cargo run --release --locked
 
 You can pass a media folder as the first argument to `target\release\multi-display.exe`. The app uses egui with the OpenGL renderer. Windows display controls use the Windows display configuration API. Other platforms have no monitor picker or Cast integration in this version.
 
-To build the per-user Windows installer, put NSIS 3 on your `PATH`. Run `npm run dist`. The output is `dist\Multi-Display-Rust-Setup.exe`. The installer registers a separate Windows application. It leaves the user's data in place on uninstall. It does not redistribute FFmpeg.
+For local development, copy the packaged `ffmpeg` folder into `target\release` or put `ffmpeg.exe`, `ffprobe.exe` and `ffplay.exe` on your `PATH`. The app uses `ffmpeg\bin` beside its executable when that directory exists. A packaged copy can run offline. GIF playback works in the Rust executable alone.
+
+## Package for Windows x64
+
+Install Node.js and put NSIS 3 on your `PATH`. Run `npm run dist` from the repository root. This produces `dist\Multi-Display-Rust-Setup.exe` and `dist\Multi-Display-Rust-Portable.zip`. The per-user installer registers a separate Windows application. It leaves the user's data in place on uninstall.
+
+`scripts/windows.cjs` uses Windows `curl.exe` and `tar.exe`. The first build downloads a pinned [FFmpeg-Builds release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45) and the accompanying GPL text. Each build verifies the SHA-256 checksums in `%LOCALAPPDATA%\Multi-Display-Build\cache`. It checks that all three programs start before it packages them with their shared libraries. Both packages include the license texts, source links and build details under `ffmpeg`. When changing the build, update the checksums, source revision and list of libraries in the uninstaller.
 
 The npm commands are convenience scripts. The application does not load JavaScript, Node.js or Electron. The benchmark launcher uses Node.js built-in modules. There are no npm dependencies to install.
 
@@ -21,6 +27,7 @@ The npm commands are convenience scripts. The application does not load JavaScri
 - `rust/wall.rs` holds the editable state, file selection rules, crop memory and undo history.
 - `rust/layout.rs` stores edges as fractions of the viewport. Smart layout compares horizontal and vertical bands. It gives priority to avoiding severe crops. Cancelling a job drops its result channel and signals the worker to stop.
 - `rust/media.rs` uses four background workers. The app requests visible files first. Shape filters can request more dimensions. The disk cache keeps up to 2,000 entries. The app checks file size and modification time on rescan. Each playing video has its own decoder and bounded frame queue.
+- `rust/animation.rs` decodes GIFs in a background thread. Tiles that show the same GIF share a decoder. It queues up to two frames and stops when the grid releases the image.
 - `rust/output.rs` composes grid pixels for PNG and silent WebM output. `rust/display.rs` handles display changes and the Windows wireless picker.
 - `rust/store.rs` scans sources and saves files with a temporary file and atomic replacement. A file lock serializes changes from multiple windows. `rust/legacy.rs` reads version 1 layout files without writing to the original location.
 

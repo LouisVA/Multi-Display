@@ -2,6 +2,70 @@ use crate::{layout::*, store::*, wall::*};
 use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
+#[test]
+fn paused_gif_and_exports_share_the_displayed_frame() {
+    use image::{
+        Delay, Frame, Rgba, RgbaImage,
+        codecs::gif::{GifEncoder, Repeat},
+    };
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two-colours.GIF");
+    let red = Rgba([255, 0, 0, 255]);
+    let green = Rgba([0, 255, 0, 255]);
+    {
+        let mut writer = GifEncoder::new(std::fs::File::create(&path).unwrap());
+        writer.set_repeat(Repeat::Infinite).unwrap();
+        for colour in [red, green] {
+            writer
+                .encode_frame(Frame::from_parts(
+                    RgbaImage::from_pixel(8, 8, colour),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(100, 1),
+                ))
+                .unwrap();
+        }
+    }
+    let mut app = crate::App::new(dir.path().to_owned(), false);
+    app.wall.grid(2, [640., 320.]);
+    app.wall.settings.play = Play::Static;
+    for tile in &mut app.wall.tiles {
+        tile.file = Some(path.clone());
+        tile.locked = true;
+    }
+    let ctx = eframe::egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.picture(0).is_none() {
+        app.tick(&ctx, 0.);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(app.library.pictures.len(), 1);
+    assert!(app.players.is_empty());
+    assert_eq!(
+        app.picture(0).unwrap().texture.id(),
+        app.picture(1).unwrap().texture.id()
+    );
+    assert_eq!(*app.compose([64, 32]).get_pixel(16, 16), red);
+    app.wall.paused = true;
+    app.tick(&ctx, 0.12);
+    assert_eq!(*app.compose([64, 32]).get_pixel(16, 16), red);
+    app.wall.paused = false;
+    for colour in [green, red] {
+        app.tick(&ctx, 0.1);
+        while *app.picture(0).unwrap().pixels.get_pixel(0, 0) != colour {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+            app.tick(&ctx, 0.);
+        }
+        assert_eq!(*app.compose([64, 32]).get_pixel(48, 16), colour);
+    }
+    app.wall.tiles.clear();
+    app.tick(&ctx, 0.);
+    assert!(app.library.pictures.is_empty());
+}
+
 fn coverage(areas: &[Area]) {
     assert!((areas.iter().map(|a| a.size()).sum::<f32>() - 1.).abs() < 0.00001);
     for (i, a) in areas.iter().enumerate() {

@@ -6,6 +6,6 @@
     "start": "cargo run --release --locked",
     "test": "cargo test --release --locked",
     "benchmark": "cargo build --release --locked && node tests/electron-runner.cjs",
-    "dist": "cargo build --release --locked && node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && makensis installer.nsi"
+    "dist": "cargo build --release --locked && node scripts/windows.cjs"
   }
 }

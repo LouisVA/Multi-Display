@@ -1,12 +1,12 @@
 # Multi-Display
 
-Arrange photos and videos from local folders in one window. Lock a favourite file, rotate the other tiles, or mirror the live grid on a second Windows display.
+Arrange photos, animated GIFs and videos from local folders in one window. Lock a favourite file, rotate the other tiles, or mirror the live grid on a second Windows display.
 
-The desktop application and interface use Rust and egui. For video, put `ffmpeg`, `ffprobe`, and `ffplay` on your Windows `PATH`. The Windows installer does not include these tools. You can view JPEG, PNG, BMP, GIF and WebP images without them. The viewer shows a still frame for animated images.
+The desktop application and interface use Rust and egui. Both Windows x64 packages include FFmpeg for video, sound and recording. The app reads JPEG, PNG, BMP, GIF and WebP images directly. You do not need to install codecs or change your Windows settings.
 
 ## Start on Windows
 
-1. Run `Multi-Display-Rust-Setup.exe` and open **Multi-Display Rust** from Start. You can also run the portable executable directly.
+1. Run `Multi-Display-Rust-Setup.exe` and open **Multi-Display Rust** from Start. For portable use, extract all of `Multi-Display-Rust-Portable.zip`. Keep the `ffmpeg` folder next to `multi-display.exe` when you move the app.
 2. Select **Open media folder** or drop local files on the window.
 3. Move the pointer to see the tile controls. Select **•••** to edit a tile.
 4. Press **S** to open Settings.
@@ -38,6 +38,8 @@ Add up to 16 source folders. Select **Include subfolders** to scan nested folder
 Use **Crop and position** to select Crop or Fit and adjust the framing. Enable **Remember crops in this tile** to store up to 50 framings for that tile. Use **Rotation** to set a source folder, media type, shape, favourites filter or time interval. Use **Ignore media** to exclude a file. Restore it in **Saved**.
 
 ## Playback and output
+
+GIFs play in the grid and on the mirrored display. Press Space to pause or resume the grid. Gallery thumbnails stay still. PNG captures the current frame. WebM records the animation.
 
 **Static** keeps the current files. **Slideshow** changes unlocked files. **Dynamic** also rearranges automatic grids. **Shuffle unlocked** works while paused.
 

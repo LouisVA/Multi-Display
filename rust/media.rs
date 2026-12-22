@@ -1,4 +1,5 @@
 use crate::{
+    animation::Animation,
     store,
     wall::{Kind, Playback, kind},
 };
@@ -20,7 +21,14 @@ use std::{
 };
 
 pub fn tool(name: &str) -> Command {
-    let mut command = Command::new(name);
+    // A package must always use its own binaries, regardless of the working
+    // directory. Only development builds without a bundle need PATH.
+    let bundled = std::env::current_exe().ok().and_then(|exe| {
+        let dir = exe.parent()?.join("ffmpeg").join("bin");
+        (matches!(name, "ffmpeg" | "ffplay" | "ffprobe") && dir.is_dir())
+            .then(|| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+    });
+    let mut command = Command::new(bundled.as_deref().unwrap_or_else(|| Path::new(name)));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -172,6 +180,7 @@ fn picture(p: &Path, info: Info, limit: u32) -> Option<RgbaImage> {
 pub struct Picture {
     pub pixels: RgbaImage,
     pub texture: TextureHandle,
+    animation: Option<Animation>,
 }
 impl Picture {
     pub fn upload(ctx: &Context, pixels: RgbaImage) -> Self {
@@ -182,12 +191,37 @@ impl Picture {
         Self {
             pixels,
             texture: ctx.load_texture("media", img, TextureOptions::LINEAR),
+            animation: None,
+        }
+    }
+    fn advance(&mut self, ctx: &Context, elapsed: Duration) {
+        let Some(animation) = &mut self.animation else {
+            return;
+        };
+        if let Some(pixels) = animation.advance(elapsed) {
+            let size = [pixels.width() as usize, pixels.height() as usize];
+            self.texture.set(
+                ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()),
+                TextureOptions::LINEAR,
+            );
+            self.pixels = pixels;
+        }
+        let delay = animation.wake_after();
+        if delay == Duration::MAX {
+            self.animation = None;
+        } else {
+            ctx.request_repaint_after(delay);
         }
     }
 }
 
 type Request = (PathBuf, u32, Option<Info>);
-type Reply = (PathBuf, u32, Option<Info>, Option<RgbaImage>);
+type Reply = (
+    PathBuf,
+    u32,
+    Option<Info>,
+    Option<(RgbaImage, Option<Animation>)>,
+);
 pub struct Library {
     tx: Sender<Request>,
     rx: Receiver<Reply>,
@@ -213,9 +247,18 @@ impl Library {
                     let info = cached
                         .filter(|m| Some(m.stamp) == stamp(&p))
                         .or_else(|| probe(&p));
-                    let image = info
-                        .filter(|_| limit > 0)
-                        .and_then(|m| picture(&p, m, limit));
+                    let image = info.filter(|_| limit > 0).and_then(|m| {
+                        // Gallery thumbnails stay still. The wall shares one
+                        // stream per visible GIF, including duplicate tiles.
+                        if limit != 192
+                            && p.extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+                        {
+                            Animation::open(&p, limit).map(|(img, stream)| (img, Some(stream)))
+                        } else {
+                            picture(&p, m, limit).map(|img| (img, None))
+                        }
+                    });
                     active.fetch_sub(1, Ordering::Relaxed);
                     if reply.send((p, limit, info, image)).is_err() {
                         break;
@@ -273,15 +316,22 @@ impl Library {
             }
         }
     }
-    pub fn poll(&mut self, ctx: &Context) -> bool {
+    pub fn poll(&mut self, ctx: &Context, dt: f32, paused: bool) -> bool {
+        if !paused {
+            for picture in self.pictures.values_mut() {
+                picture.advance(ctx, Duration::from_secs_f32(dt));
+            }
+        }
         let mut changed = false;
         while let Ok((p, limit, m, img)) = self.rx.try_recv() {
             self.pending.remove(&(p.clone(), limit));
             if let Some(info) = m {
                 self.info.insert(p.clone(), info);
             }
-            if let Some(img) = img {
-                self.pictures.insert((p, limit), Picture::upload(ctx, img));
+            if let Some((img, animation)) = img {
+                let mut picture = Picture::upload(ctx, img);
+                picture.animation = animation;
+                self.pictures.insert((p, limit), picture);
             } else if m.is_none() || limit > 0 {
                 self.failed.insert(p);
             }
