@@ -1,39 +1,71 @@
 # Multi-Display
 
-Build a wall of photos and videos from one or more local folders. Open a folder to start. Controls fade after a few seconds of inactivity. Move the pointer to bring them back.
+Arrange local photos and videos in a single window. Keep a favourite file in place, let the other tiles rotate, or show the live grid on a second screen.
 
-## Editing a tile
+![A tall tile on the left and two smaller tiles on the right, with the hover toolbar visible](docs/grid.png)
 
-Hover a tile to see **Previous**, **Next** and **•••**. Press **?** for the gesture guide. Keyboard users can focus a tile with Tab and open its menu with M.
+## Get started on Windows
+
+If you have the Windows installer, double-click the setup executable and launch **Multi-Display** from Start. The installer includes Electron. To build an installer from this repository, follow the [Windows build instructions](docs/development.md#build-on-windows).
+
+1. Select **Open media folder** and choose a folder containing photos or videos.
+2. Hover over a tile to reveal **Previous**, **Next** and **•••**. Open **•••** to choose a specific file, change the crop or adjust rotation.
+3. Press **S** for Settings. Choose **Layout** to change the grid, **Playback** to control rotation and sound, or **Saved** to keep a composition.
+
+**Want sound?** New videos start muted. Hover over a playing video and choose **••• → Video controls → Unmute**. If the video has an audio track, you should now hear it. By default, unmuting one video mutes the others. When a new file rotates in, it starts muted again. To allow several videos to play sound together, turn off **Playback → Rotation & sound → One audible video at a time**.
+
+## Mouse and keyboard controls
 
 | Action | How |
 | --- | --- |
-| Browse | Shift-scroll on the tile, use the arrows or press Left and Right. Each tile remembers up to 50 earlier files. |
-| Choose a file | Open **••• → Choose media**. Search and click a thumbnail or drag it to another tile. The chosen file locks in place. |
-| Assign a folder | In **Choose media**, change **Rotate this tile from**. Choosing a source unlocks that tile. |
-| Reframe | Scroll over a tile to zoom toward the pointer. Left-drag to reposition. **Crop & position** also offers Fill, Fit, sliders and Reset. Changing framing locks the file. |
-| Control a video | Open **Video controls** for pause, mute, seek, speed or a timed loop. A section loop keeps the video on its tile until cleared. |
-| Spotlight | Double-click a tile to see the full file. Double-click again or press Escape to return. |
-| Resize | Drag a highlighted shared edge. At a T junction, each tile touching the longer edge moves with it. |
-| Split | Open **Arrange tile** and choose side by side or top and bottom. The first tile keeps its file. The grid supports up to 48 tiles. |
-| Undo or redo | Press Ctrl+Z or Ctrl+Y, or use Settings. History keeps the last 40 edits for the current layout. Automatic rotation does not add edits. |
+| Open tile options | Hover and click **•••**, or focus a tile with **Tab** and press **M**. |
+| Lock or unlock | Right-click a tile or press **Enter** on a focused tile. Locked files stay put and locked videos loop. |
+| Browse | Use the hover arrows, **← / →** or **Shift + scroll**. Each tile remembers up to 50 earlier files. |
+| Zoom and pan | Scroll to zoom at the pointer. Left-drag the picture to reposition it. Changing the framing locks the file. |
+| Reset framing | Middle-click the picture or select **Crop & position → Reset framing**. |
+| Spotlight | Double-click to see the full file. Double-click again or press **Esc** to return. |
+| Swap two files | Hold **Shift** and left-drag onto another tile. Release when the destination lights up. Alternatively, select **••• → Swap with…** and click the destination. |
+| Resize tiles | Hover over the line between tiles until it highlights, then left-drag the line. Hold **Alt** to bypass snapping. |
+| Merge tiles | **Ctrl-click** the tile to keep, then click adjoining tiles until they form a rectangle. |
+| Restore a merge | Select **••• → Restore original tiles** to undo one level of merging. |
+| Split a tile | Select **••• → Arrange tile** and choose side by side or top and bottom. The first tile keeps its file. |
+| Cancel | Press **Esc** to cancel a pending swap or merge. |
+| Undo or redo | **Ctrl+Z / Ctrl+Y** or the Settings buttons. The last 40 edits are kept. Automatic rotations do not count as edits. |
+| Control the window | **S** opens Settings, **Space** pauses or resumes all playback, **F** toggles fullscreen and **?** opens the gesture guide. |
 
-Press S for Settings, Space to pause playback and F for fullscreen. **Source folders** adds up to 16 folders to one window. The first folder owns the saved layouts. Watching is enabled by default. Added files enter the rotation pool, and missing locked files keep their places. Turn on **Source folders → Include subfolders** to scan and watch nested folders. It starts off. Links and junctions are skipped.
+## Arrange the grid
 
-### Placing and organizing files
+**Drag the picture to move its contents. Drag its edge to change the tile size.** In the example above, dragging the vertical line to the right widens the sunset and narrows both pictures on the right. Dragging the horizontal line changes only the two pictures on the right.
 
+- **Layout → Snap dividers into alignment** is optional. When resizing, a divider snaps into place within 7 pixels of another edge or a half, third or quarter of the grid. Hold Alt to bypass snapping.
+- Hold Ctrl to see merge options. After choosing the first tile, hovering a neighbour previews the combined area. **… → Restore original tiles** restores the original files, crops, locks and internal divisions inside the current bounds, one merge at a time. Other edits stay in place. The command appears when the restored group fits the 48-tile limit.
+
+To merge a wide tile above two smaller ones, Ctrl-click the wide tile and then click each lower tile. Dashed outlines show which tiles are still needed. After merging, you can restore the group from the tile menu, even after resizing it.
+
+![Tile menu showing Swap with, Restore original tiles and Arrange tile](docs/tile-menu.png)
+
+Choose **Uniform** for equal slots, **Masonry** for varied sizes or **Smart masonry** to fit the grid to the shapes of the files. **Visible Slots** supports up to 48 tiles. Changing the slot count or grid mode starts a new layout. Changing the gap or resizing the window preserves merged spans.
+
+**Optimize Current Grid** rearranges the visible files to reduce cropping. It keeps locks and supports merged layouts. Use Undo to return to the previous arrangement. For masonry layouts, choose **Keep Grid** or **Redraw Grid** to control how the layout changes during rotation.
+
+## Choose files and folders
+
+**Source folders** adds up to 16 folders to one window. The first folder owns the saved layouts. Watching is enabled by default. Added files enter the rotation pool, and missing locked files keep their places. Turn on **Source folders → Include subfolders** to scan and watch nested folders. It starts off. Links and junctions are skipped.
+
+- **••• → Choose media** lets you search for a file and click its thumbnail or drag it to another tile. The chosen file locks in place. Changing **Rotate this tile from** assigns a source folder and unlocks that tile.
 - Drop photos or videos from Explorer onto a tile. The first file goes to that tile, then any additional files fill unlocked tiles in order. Only the files you drop are added. Ctrl+Z reverses the drop. **Show in Explorer** locates the original.
 - In **Choose media**, use the size slider, search, sort and filters to narrow the results. Hover a video for a muted preview. Star files here or in the tile menu. Favourites are stored locally by file path.
 - **… → Rotation** controls what a tile shows automatically. Choose photos, videos or both, a shape, and whether to show only favourites. A type set on the tile overrides the grid type. Source, favourites and video limit restrictions still apply. Locked tiles retain their file until unlocked.
 - Set **Change every** to a number of seconds to give a tile its own timer. Shorter videos repeat until the timer expires. Leave it blank for the usual photo timer and video end behaviour. Static mode, lock, pause and timed section loops take priority.
+- Choose **••• → Ignore media** to remove a file from rotation. Restore it in **Saved** or press **Ctrl+Z**.
 
-### Framing and arranging
+### Crop memory
 
-- Crops are independent by default. **Crop & position → Remember crops in this tile** saves up to 50 file framings for this tile. Turning it off leaves the current view alone and stops reapplying crops. Middle-click or choose **Reset framing** to clear the current file’s crop. **Forget saved crops in this tile** clears the list without changing the displayed frame. Ctrl+Z undoes these edits.
-- **Layout → Snap dividers into alignment** is optional. When resizing, a divider within 7 pixels of another edge, a half, third or quarter snaps into place. Hold Alt to bypass snapping.
-- Hold Ctrl to see merge options. After choosing the first tile, hovering a neighbour previews the combined area. **… → Restore original tiles** restores the original files, crops, locks and internal divisions inside the current bounds, one merge at a time. Other edits stay in place. The command appears when the restored group fits the 48-tile limit.
+Crops are independent by default. **Crop & position → Remember crops in this tile** saves up to 50 file framings for this tile. Turning it off leaves the current view alone and stops reapplying crops. Middle-click or choose **Reset framing** to clear the current file’s crop. **Forget saved crops in this tile** clears the list without changing the displayed frame. Ctrl+Z undoes these edits.
 
 ## Playback and output
+
+**••• → Video controls** offers pause, mute, seek, speed and a timed loop. A section loop keeps the video on its tile until cleared.
 
 **Shuffle unlocked** changes files without moving the tiles. It leaves locked tiles alone and works even when playback is paused. Ctrl+Z undoes the entire shuffle.
 
@@ -46,6 +78,18 @@ Under **Playback → Rotation & sound**, holding a tile during hover and limitin
 
 In **Playback → Displays & export**, move this window to a display or open an independent copy. The copy starts with the same files, positions and playback settings. PNG export and live, silent WebM recording use the grid aspect ratio at widths of 1920, 2560 or 3840 pixels. Recording stops after 60 seconds or when you press Stop. Controls and lock badges stay out of the export.
 
+### Mirror the live grid
+
+Use **Settings → Playback → Show Grid on Display** for a connected display. The second screen follows your edits and stays muted. Use **New window** instead if you want to edit the two grids independently.
+
+### Show the grid on a wireless display
+
+1. Enable Miracast on the TV or projector.
+2. Click **Cast** in Multi-Display.
+3. Select your TV or projector in the Windows picker.
+
+Multi-Display opens the live grid full-screen when Windows connects. The controls stay in the original window. Click **Stop Cast** to end the session.
+
 ## Saving and resuming
 
 Open **Saved** to browse previews and choose what to keep.
@@ -56,67 +100,8 @@ Open **Saved** to browse previews and choose what to keep.
 
 **Remember for next launch** stores the main window locally. A clean close or saving on exit also updates it. Use **Resume last session** on the welcome screen. Saved layouts reference the originals on disk. They do not copy the files.
 
-## Layout settings
+Choose **Save New** for a separate layout or **Overwrite** to update the selected one. Deleting a saved layout leaves the current grid intact.
 
-The settings panel supports three layout modes:
+## Development
 
-- Uniform for evenly sized slots.
-- Masonry for varied tile sizes.
-- Smart masonry for tile spans chosen from each image or video aspect ratio.
-
-Use the Visible Slots slider to control how many items are shown at once in any mode.
-
-The smart masonry mode aims to minimize cropping by matching the visible media set to a full-frame masonry partition.
-It calculates the layout in a background worker so the controls can remain responsive.
-
-The app loads visible media first. It does not wait for dimensions from the whole folder.
-It runs at most four metadata probes at once and releases video resources when a tile changes.
-It caches up to 2,000 media dimensions between sessions. The saved cache has a text size limit.
-File size or modification time changes invalidate cached dimensions. Failed probes are not saved.
-
-The settings panel also includes:
-
-- Keep Grid or Redraw Grid on refresh for masonry modes.
-- Mixed, Images, or Videos filtering for the current folder.
-- Crop or Fit rendering, depending on whether filling the tile or preserving the full media matters more.
-- Right-click to lock or unlock a tile. Hold Shift and drag a tile onto another to swap files. The destination lights up before you drop. You can also choose **… → Swap with…** and click another tile. Esc cancels. A locked video loops until you unlock it.
-- Ctrl-click the tile to keep. Click adjoining tiles until they form a rectangle. For a wide tile above two small tiles, select the wide tile and then each lower tile. Dashed outlines show what is missing. Esc cancels an unfinished selection. Undo restores the entire group.
-- Choose **••• → Ignore media** to remove a file from rotation. Restore it from the gallery in Saved or press Ctrl+Z.
-- Saved layouts keep their tile positions and merged spans when you save, pin, swap, filter, change the gap, or resize the window. A new grid mode or slot count starts a new layout.
-- Save named layouts for the current folder. Each layout records its settings, tile positions, locked media, and ignored media. Choose Save New or Overwrite. The app asks whether to save, discard, or cancel when you leave unsaved changes. Deleting a saved layout does not change the current grid or create an unsaved edit.
-- Optimize Current Grid arranges the visible tiles for less cropping, including frozen or merged layouts. It keeps the current media and locks. Undo restores the previous layout while the visible tiles stay unchanged.
-
-### Show the grid on a wireless display
-
-1. Enable Miracast on the TV or projector.
-2. Click **Cast** in Multi-Display.
-3. Select your TV or projector in the Windows picker.
-
-Multi-Display opens the live grid full-screen when Windows connects. The controls stay in the original window. Click **Stop Cast** to end the session.
-
-For a display that is already connected, use **Show Grid on Display** in **Settings → Playback**.
-Install the development dependencies with `npm ci`. Start the app with `npm start`.
-
-Build an installer with `npm run dist`. The installed app includes Electron and does not need Node.js.
-
-Run `npm test` to check layout scoring and grid coverage against cases from the original app.
-Run `npm run benchmark` for the complete app benchmark. It runs eleven cases three times each:
-
-- Show the first grid in a folder with 1,000 images.
-- Limit concurrent metadata probes.
-- Calculate a Smart layout while the interface event loop continues.
-- Cancel old layout work after a grid change.
-- Release video sources after rotation and grid removal.
-- Reuse cached dimensions, invalidate changed files, and handle failed or stalled probes.
-- Check tile locking and swapping, ignored media, saved layout geometry, missing locked media, UI prompts, and preset storage.
-- Check Ctrl-click tile merging, partial selections, valid and invalid shapes, released media, locks, and saved merged layouts.
-- Check Smart Grid optimization quality, identity preservation, Undo, and optimized preset save/load.
-- Check saved-layout deletion, confirmation and cancel behavior, clean and dirty draft handling, folder isolation, and the empty-list state.
-- Show a grid on a second display. Check playback, merged tiles, media rotation, and cleanup when the display disconnects. On Windows, check that the Cast button starts and stops the grid after a receiver is selected.
-
-The benchmark also runs a separate editing check in a fresh renderer. It covers gap and resize stability, pausing during transitions, file choice, crop history, splitting, undo and redo, resized composition persistence, template scope, canvas export, video settings and restoring the last ignored file.
-
-The benchmark uses the installed Electron runtime and a small local video fixture.
-It has no paid model calls or AI scoring tiers. It allows 32 MiB for temporary files.
-It requires 10 GiB of free disk space after that allowance. An explicitly agreed exception can be set with
-`MULTI_DISPLAY_BENCHMARK_MIN_FREE_GIB`. Results are saved in `out/benchmark-results.json`.
+See [Development and testing](docs/development.md) for setup, packaging, layout internals and benchmarks.
