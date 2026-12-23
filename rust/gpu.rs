@@ -263,8 +263,7 @@ impl Surface {
         Ok(())
     }
     fn transfer(&mut self, engine: &IMFMediaEngine) -> Result<()> {
-        let first = !self.locked;
-        self.access(false)?;
+        debug_assert!(!self.locked);
         let dest = RECT {
             right: self.size.0 as i32,
             bottom: self.size.1 as i32,
@@ -273,22 +272,21 @@ impl Surface {
         unsafe {
             engine.TransferVideoFrame(&self.texture, None, &dest, None)?;
         }
-        self.access(true)?;
-        if first {
-            let gl = &self.device.gl;
-            unsafe {
-                let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.name.0));
-                for param in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, param, glow::LINEAR as i32);
-                }
-                for param in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                    gl.tex_parameter_i32(glow::TEXTURE_2D, param, glow::CLAMP_TO_EDGE as i32);
-                }
-                gl.bind_texture(glow::TEXTURE_2D, previous);
-            }
-        }
         Ok(())
+    }
+    fn configure(&self) {
+        let gl = &self.device.gl;
+        unsafe {
+            let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.name.0));
+            for param in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, param, glow::LINEAR as i32);
+            }
+            for param in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, param, glow::CLAMP_TO_EDGE as i32);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, previous);
+        }
     }
     pub fn id(&self) -> TextureId {
         self.name.1
@@ -340,6 +338,8 @@ pub struct Video {
     seek: Option<f64>,
     last_frame: Instant,
     pub frames: u64,
+    ready: bool,
+    configure: bool,
 }
 impl Video {
     fn new(
@@ -370,6 +370,8 @@ impl Video {
                 seek: (at > 0.).then_some(at as f64),
                 last_frame: Instant::now(),
                 frames: 0,
+                ready: false,
+                configure: true,
             };
             video.engine.SetMuted(true)?;
             video.engine.SetSource(&BSTR::from(source))?;
@@ -379,6 +381,34 @@ impl Video {
     }
     pub fn surface(&self) -> Option<&Surface> {
         self.surface.locked.then_some(&self.surface)
+    }
+    pub fn resize(&mut self, frame: &mut eframe::Frame, size: (u32, u32)) -> Result<()> {
+        if size != self.surface.size {
+            let replacement = Surface::new(self.surface.device.clone(), frame, size)?;
+            // Reuse the current sample if the user resizes a paused video.
+            self.ready = self.surface.locked;
+            self.surface = replacement;
+            self.configure = true;
+        }
+        Ok(())
+    }
+    pub fn suspend(&mut self) -> Result<()> {
+        unsafe {
+            self.engine.Pause()?;
+        }
+        self.last_frame = Instant::now();
+        Ok(())
+    }
+    pub fn resume(&mut self) {
+        self.last_frame = Instant::now();
+    }
+    pub fn dropped(&self) -> Option<u32> {
+        let ex = self.engine.cast::<IMFMediaEngineEx>().ok()?;
+        let count = unsafe {
+            ex.GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED)
+                .ok()?
+        };
+        u32::try_from(&count).ok()
     }
     pub fn seek(&mut self, time: f32) {
         self.seek = Some(time as f64);
@@ -446,9 +476,7 @@ impl Video {
             let status = (engine.vtable().OnVideoStreamTick)(engine.as_raw(), &mut pts);
             status.ok()?;
             if status == S_OK {
-                self.surface.transfer(engine)?;
-                self.frames += 1;
-                self.last_frame = Instant::now();
+                self.ready = true;
                 if paused && !hold {
                     engine.Pause()?;
                 }
@@ -466,6 +494,51 @@ impl Drop for Video {
     fn drop(&mut self) {
         unsafe {
             let _ = self.engine.Shutdown();
+        }
+    }
+}
+
+// All grid players share one device and one GL context. Pass ownership of
+// the changed surfaces across the API boundary twice per redraw, not per tile.
+pub fn present<'a>(videos: impl Iterator<Item = &'a mut Video>) {
+    let mut batch: Vec<_> = videos.filter(|v| v.ready).collect();
+    if batch.is_empty() {
+        return;
+    }
+    let device = batch[0].surface.device.clone();
+    let api = &device.interop;
+    let mut objects = Vec::with_capacity(batch.len());
+    for lock in [false, true] {
+        batch.retain(|v| !v.failed.load(Ordering::Acquire));
+        objects.clear();
+        for v in &batch {
+            debug_assert!(Rc::ptr_eq(&device, &v.surface.device));
+            if v.surface.locked != lock {
+                objects.push(v.surface.object);
+            }
+        }
+        let f = if lock { api.lock } else { api.unlock };
+        // The driver either transfers all objects or none. Retry individually
+        // on failure to keep an unsupported texture isolated to its own tile.
+        let ok = objects.is_empty()
+            || unsafe { f(api.handle, objects.len() as i32, objects.as_ptr()) } != 0;
+        for v in &mut batch {
+            if !ok && v.surface.access(lock).is_err() {
+                v.failed.store(true, Ordering::Release);
+                continue;
+            }
+            v.surface.locked = lock;
+            if lock {
+                if v.configure {
+                    v.surface.configure();
+                    v.configure = false;
+                }
+                v.frames += 1;
+                v.last_frame = Instant::now();
+                v.ready = false;
+            } else if v.surface.transfer(&v.engine).is_err() {
+                v.failed.store(true, Ordering::Release);
+            }
         }
     }
 }

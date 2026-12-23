@@ -7,6 +7,7 @@ pub struct Screen {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub hz: f64,
     pub wireless: bool,
 }
 #[cfg(windows)]
@@ -83,6 +84,14 @@ mod platform {
                     y: mode.position.y,
                     width: mode.width,
                     height: mode.height,
+                    hz: {
+                        let r = p.targetInfo.refreshRate;
+                        if r.Denominator > 0 && r.Numerator > 0 {
+                            r.Numerator as f64 / r.Denominator as f64
+                        } else {
+                            60.
+                        }
+                    },
                     wireless: wireless(p),
                 })
             })

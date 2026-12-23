@@ -181,6 +181,7 @@ pub struct Picture {
     pub pixels: RgbaImage,
     pub texture: TextureHandle,
     animation: Option<Animation>,
+    pub advances: u64,
 }
 impl Picture {
     pub fn upload(ctx: &Context, pixels: RgbaImage) -> Self {
@@ -192,6 +193,7 @@ impl Picture {
             pixels,
             texture: ctx.load_texture("media", img, TextureOptions::LINEAR),
             animation: None,
+            advances: 0,
         }
     }
     fn advance(&mut self, ctx: &Context, elapsed: Duration) {
@@ -199,6 +201,7 @@ impl Picture {
             return;
         };
         if let Some(pixels) = animation.advance(elapsed) {
+            self.advances += 1;
             let size = [pixels.width() as usize, pixels.height() as usize];
             self.texture.set(
                 ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()),
@@ -399,11 +402,93 @@ pub struct Player {
     pub path: PathBuf,
     backend: Backend,
     software_frames: u64,
+    size: (u32, u32),
+    resizing: Option<((u32, u32), Instant)>,
+    pub suspended: bool,
     pub position: f32,
     pub ended: bool,
     pub loops: u64,
 }
 impl Player {
+    #[cfg(windows)]
+    pub fn gpu(&mut self) -> Option<&mut crate::gpu::Video> {
+        match &mut self.backend {
+            Backend::Windows(v) => Some(v),
+            _ => None,
+        }
+    }
+    pub fn drops(&self) -> Option<u32> {
+        match &self.backend {
+            #[cfg(windows)]
+            Backend::Windows(v) => v.dropped(),
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    pub fn children(&self) -> Vec<u32> {
+        match &self.backend {
+            Backend::Windows(_) => vec![],
+            Backend::Software(s) => std::iter::once(s._video.0.id())
+                .chain(s.audio.as_ref().map(|p| p.0.id()))
+                .collect(),
+        }
+    }
+    pub fn suspend(&mut self, hidden: bool) -> bool {
+        if self.suspended == hidden {
+            return true;
+        }
+        self.suspended = hidden;
+        match &mut self.backend {
+            #[cfg(windows)]
+            Backend::Windows(v) if hidden => return v.suspend().is_ok(),
+            #[cfg(windows)]
+            Backend::Windows(v) => v.resume(),
+            Backend::Software(s) => {
+                s.audio = None;
+            } // The bounded pipe stops decoding when we stop reading.
+        }
+        true
+    }
+    pub fn resize(
+        &mut self,
+        info: Info,
+        limit: u32,
+        _frame: Option<&mut eframe::Frame>,
+    ) -> io::Result<()> {
+        let size = scaled(info, limit);
+        if size == self.size {
+            self.resizing = None;
+            return Ok(());
+        }
+        if !matches!(self.resizing, Some((target,_)) if target==size) {
+            self.resizing = Some((size, Instant::now()));
+            return Ok(());
+        }
+        if self
+            .resizing
+            .is_some_and(|(_, since)| since.elapsed() < Duration::from_millis(180))
+        {
+            return Ok(());
+        }
+        match &mut self.backend {
+            #[cfg(windows)]
+            Backend::Windows(video) => {
+                if let Some(frame) = _frame {
+                    video.resize(frame, size).map_err(io::Error::other)?;
+                }
+            }
+            Backend::Software(_) => *self = Self::open(&self.path, info, limit, self.position)?,
+        }
+        self.size = size;
+        self.resizing = None;
+        Ok(())
+    }
+    pub fn resizing(&self) -> bool {
+        self.resizing.is_some()
+    }
+    pub fn dimensions(&self) -> (u32, u32) {
+        self.size
+    }
     pub fn frames(&self) -> u64 {
         match &self.backend {
             Backend::Software(_) => self.software_frames,
@@ -434,6 +519,9 @@ impl Player {
         Some(Self {
             path: path.to_owned(),
             backend: Backend::Windows(video),
+            size: scaled(info, limit),
+            resizing: None,
+            suspended: false,
             software_frames: 0,
             position: at,
             ended: false,
@@ -462,6 +550,9 @@ impl Player {
                 audio: None,
                 rate: 1.,
             }),
+            size: (w, h),
+            resizing: None,
+            suspended: false,
             software_frames: 0,
             position: at,
             loops: 0,

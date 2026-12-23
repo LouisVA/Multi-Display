@@ -31,6 +31,7 @@ pub struct App {
     pub pool: Pool,
     pub library: Library,
     pub players: HashMap<usize, Player>,
+    performance: crate::performance::Overlay,
     #[cfg(windows)]
     gpu: crate::gpu::Runtime,
     pub store: Store,
@@ -87,6 +88,7 @@ impl App {
             },
             library: Library::new(&root.join("dimensions.json")),
             players: HashMap::new(),
+            performance: Default::default(),
             #[cfg(windows)]
             gpu: Default::default(),
             store: Store(root),
@@ -344,6 +346,15 @@ impl App {
         }
     }
     fn playback(&mut self, ctx: &egui::Context, dt: f32, mut frame: Option<&mut eframe::Frame>) {
+        let scale = ctx.pixels_per_point();
+        let viewport = self.viewport.map(|x| x * scale);
+        let mirror = self
+            .displays
+            .mirror
+            .as_ref()
+            .map(|s| [s.width as f32, s.height as f32]);
+        let recording = self.recording.as_ref().map(|r| r.size.map(|x| x as f32));
+        let full_grid = mirror.is_some() || recording.is_some();
         let limit = self.limit();
         let s = &self.wall.settings;
         let mut rotate = vec![];
@@ -354,6 +365,16 @@ impl App {
             let Some(p) = &t.file else { continue };
             let video = kind(p) == Some(Kind::Video);
             keep.insert(p.clone());
+            if video && !full_grid && self.spot.is_some_and(|spot| spot != i) {
+                if self
+                    .players
+                    .get_mut(&i)
+                    .is_some_and(|player| !player.suspend(true))
+                {
+                    self.players.remove(&i);
+                }
+                continue;
+            }
             self.library.request(p, if video { 0 } else { limit });
             if self.library.failed.contains(p) {
                 continue;
@@ -373,6 +394,11 @@ impl App {
                 let Some(&meta) = self.library.info.get(p) else {
                     continue;
                 };
+                let mut limit =
+                    video_limit(t, s, meta.aspect(), viewport, scale, self.spot == Some(i));
+                for output in [mirror, recording].into_iter().flatten() {
+                    limit = limit.max(video_limit(t, s, meta.aspect(), output, 1., false));
+                }
                 let v = &mut t.video;
                 if self.players.get(&i).is_some_and(|player| {
                     player.position > v.time + 0.05 || v.time > player.position + 1.
@@ -410,7 +436,11 @@ impl App {
                     }
                 }
                 let player = self.players.get_mut(&i).unwrap();
-                if let Err(error) = player.update(ctx, v, self.wall.paused, dt.min(0.15)) {
+                player.suspend(false);
+                if let Err(error) = player
+                    .resize(meta, limit, frame.as_deref_mut())
+                    .and_then(|_| player.update(ctx, v, self.wall.paused, dt.min(0.15)))
+                {
                     eprintln!("Switching to FFmpeg: {error}");
                     match Player::open(p, meta, limit, v.time) {
                         Ok(software) => *player = software,
@@ -464,6 +494,8 @@ impl App {
                 }
             }
         }
+        #[cfg(windows)]
+        crate::gpu::present(self.players.values_mut().filter_map(Player::gpu));
         let preview_count = self.library.pictures.len();
         self.library.pictures.retain(|(p, l), _| {
             if *l == 192 {
@@ -495,14 +527,16 @@ impl App {
         *last = ms;
         let mut videos = Vec::new();
         for (i, p) in &self.players {
-            videos.push(serde_json::json!({"tile":i,"native":p.native(),"frames":p.frames(),"position":p.position,"loops":p.loops}));
+            videos.push(serde_json::json!({"tile":i,"native":p.native(),"frames":p.frames(),"position":p.position,"loops":p.loops,"size":p.dimensions(),"suspended":p.suspended,"dropped":p.drops()}));
         }
         let visible = (0..self.wall.tiles.len())
             .filter(|&i| self.picture(i).is_some())
             .count();
         eprintln!(
             "{}",
-            serde_json::json!({"ms":ms, "visible":visible, "videos":videos})
+            serde_json::json!({"ms":ms, "visible":visible, "videos":videos,
+                "mirror":self.displays.mirror.is_some(),
+                "gif_frames":self.library.pictures.values().map(|p|p.advances).sum::<u64>()})
         );
     }
     fn wake_ms(&self) -> u64 {
@@ -513,8 +547,11 @@ impl App {
             || self.transition.is_some()
             || self.preview.is_some()
             || self.players.iter().any(|(i, player)| {
-                player.view().is_none()
-                    || !self.wall.paused && self.wall.tiles.get(*i).is_some_and(|t| !t.video.paused)
+                !player.suspended
+                    && (player.view().is_none()
+                        || player.resizing()
+                        || !self.wall.paused
+                            && self.wall.tiles.get(*i).is_some_and(|t| !t.video.paused))
             })
         {
             return 12;
@@ -631,11 +668,12 @@ impl eframe::App for App {
             self.transition = None
         }
         let paused = self.wall.paused;
+        let spot = self.spot;
         self.canvas(ctx);
         self.controls(ctx);
         // Controls run after playback. Apply the new pause state before
         // switching to the longer idle delay.
-        if self.wall.paused != paused {
+        if self.wall.paused != paused || spot != self.spot {
             ctx.request_repaint();
         }
         self.mirror(ctx);
@@ -645,7 +683,16 @@ impl eframe::App for App {
             bench.step(self, ctx);
             self.bench = Some(bench)
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(self.wake_ms()));
+        let hz = self.refresh(ctx);
+        self.performance.show(ctx, &self.players, hz);
+        let delay = self.wake_ms();
+        if delay == 12 {
+            // egui subtracts the predicted render time from this deadline.
+            // The vsynced buffer swap gates fast frames at the monitor rate.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(1. / hz));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(delay));
+        }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.players.clear();
@@ -659,12 +706,95 @@ impl eframe::App for App {
 }
 mod export;
 mod tile;
+
+impl App {
+    fn refresh(&self, ctx: &egui::Context) -> f64 {
+        let center = ctx.input(|i| {
+            i.viewport()
+                .outer_rect
+                .map(|r| r.center() * i.pixels_per_point)
+        });
+        let local = self
+            .displays
+            .screens
+            .iter()
+            .find(|s| {
+                center.is_some_and(|c| {
+                    let x = c.x - s.x as f32;
+                    let y = c.y - s.y as f32;
+                    x >= 0. && y >= 0. && x < s.width as f32 && y < s.height as f32
+                })
+            })
+            .map_or(60., |s| s.hz);
+        self.displays
+            .mirror
+            .as_ref()
+            .map_or(local, |s| local.min(s.hz))
+            .clamp(20., 500.)
+    }
+}
+
+fn video_limit(t: &Tile, s: &Settings, aspect: f32, view: [f32; 2], scale: f32, spot: bool) -> u32 {
+    let gap = s.gap * scale;
+    let [width, height] = if spot {
+        view
+    } else {
+        [
+            (view[0] + gap) * t.area.width() - gap,
+            (view[1] + gap) * t.area.height() - gap,
+        ]
+    };
+    let crop = if spot {
+        Crop {
+            fit: Some(true),
+            ..Crop::default()
+        }
+    } else {
+        t.crop.clone()
+    };
+    let [_, _, w, h] = crop.bounds(width.max(1.), height.max(1.), aspect, s.fit);
+    // Round up to avoid reallocating on single-pixel divider movements.
+    (w.max(h).ceil() as u32)
+        .clamp(32, 8192)
+        .next_multiple_of(16)
+}
 #[cfg(all(test, windows))]
 mod video_test;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn size_tracks_physical_pixels_zoom_and_spotlight() {
+        let mut t = Tile::default();
+        let s = Settings {
+            gap: 0.,
+            fit: true,
+            ..Default::default()
+        };
+        t.area.right = 0.5;
+        let fit = video_limit(&t, &s, 16. / 9., [1280., 720.], 1., false);
+        assert_eq!(fit, 640);
+        t.crop.zoom = 2.;
+        assert_eq!(
+            video_limit(&t, &s, 16. / 9., [1280., 720.], 1., false),
+            1280
+        );
+        t.crop.zoom = 1.;
+        assert_eq!(
+            video_limit(&t, &s, 16. / 9., [1920., 1080.], 1.5, true),
+            1920
+        );
+        assert_eq!(
+            video_limit(&t, &s, 16. / 9., [1920., 1080.], 1.5, false),
+            960
+        );
+        t.crop.fit = Some(false);
+        assert_eq!(
+            video_limit(&t, &s, 16. / 9., [1280., 720.], 1., false),
+            1280
+        );
+    }
     #[test]
     fn idle_grid_sleeps_until_rotation_or_poll() {
         let dir = tempfile::tempdir().unwrap();

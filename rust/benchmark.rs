@@ -446,6 +446,7 @@ impl Suite {
                             y: 0,
                             width: 1280,
                             height: 800,
+                            hz: 60.,
                             wireless: false,
                         });
                     assert!(primary.width > 0);
@@ -455,6 +456,7 @@ impl Suite {
                         y: 0,
                         width: 640,
                         height: 480,
+                        hz: 60.,
                         wireless: true,
                     };
                     a.displays = Displays {

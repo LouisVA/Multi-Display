@@ -404,6 +404,7 @@ impl App {
             self.fullscreen ^= true;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen))
         }
+        ui.checkbox(&mut self.performance.visible, "Performance overlay (F3)");
         section(ui, "Displays");
         if self.displays.mirror.is_some() || self.displays.waiting.is_some() {
             if action(

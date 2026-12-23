@@ -174,6 +174,9 @@ impl App {
     }
     fn shortcuts(&mut self, ctx: &Context) {
         let key = |key| ctx.input(|i| i.key_pressed(key));
+        if key(Key::F3) {
+            self.performance.visible ^= true;
+        }
         if key(Key::Escape) {
             self.settings = false;
             self.guide = false;

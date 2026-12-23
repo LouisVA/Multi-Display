@@ -20,7 +20,8 @@ The desktop application and interface use Rust and egui. Both Windows x64 packag
 | Open tile options | Select **•••** or press **M**. |
 | Choose a file | Open **Choose media**. Search, filter or sort. Click a thumbnail to lock it in place. Drag it to assign it to another tile. Right-click a thumbnail to mark a favourite. |
 | Zoom and pan | Scroll to zoom at the pointer. Drag the image to move it. Middle-click to reset the framing. |
-| Spotlight | Double-click a tile. Press Esc to return. |
+| Spotlight | Double-click a tile. Press Esc to return. Hidden videos pause unless another display or a recording needs them. |
+| Performance | Press F3 to show or hide performance readings. You can also use **Settings → Playback → Performance overlay**. |
 | Swap | Shift-drag to another tile or select **Swap with…** and click the destination. |
 | Resize | Drag a highlighted divider. Enable snapping in **Layout**. Hold Alt to bypass it. |
 | Merge | Ctrl-click the tile to keep. Click adjoining tiles until the selection forms a rectangle. Press Esc to cancel. |
@@ -40,6 +41,19 @@ Use **Crop and position** to select Crop or Fit and adjust the framing. Enable *
 ## Playback and output
 
 On Windows, the app uses the graphics processor for compatible videos when the driver supports sharing Direct3D 11 textures with OpenGL. If Windows cannot play a file this way, the app automatically uses the bundled FFmpeg tools. The grid slows its refresh rate when the tiles are still or paused.
+
+The app sizes video frames for each tile. It accounts for zoom, display scaling and larger mirrored or recorded output. Some codecs still decode the full source frame before scaling it. After you resize a tile, the app waits briefly for the new size to settle.
+
+### Read the performance overlay
+
+The overlay appears only in the control window. It updates about once a second. Close it with **F3** to stop collecting system counters.
+
+- **CPU** gives the percentage of total processor capacity used by this window and its video helpers. **GPU** shows their busiest graphics engine. The memory reading is private memory in mebibytes (MiB).
+- **Hz** is the display refresh target. **FPS** shows interface updates per second and average video frames transferred per second. Paused tiles can lower the average. Suspended tiles do not count.
+- **D3D11** counts Windows playback sessions that use Direct3D 11 textures. **FFmpeg** counts software players. **Suspended** counts players that Spotlight has paused.
+- **Drops / sample** counts dropped frames reported by Windows during the latest interval. A dash means no reading is available. The counters cannot verify that the monitor displayed every transferred frame.
+
+### Playback controls
 
 GIFs play in the grid and on the mirrored display. Press Space to pause or resume the grid. Gallery thumbnails stay still. PNG captures the current frame. WebM records the animation.
 

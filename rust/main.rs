@@ -9,6 +9,7 @@ mod layout;
 mod legacy;
 mod media;
 mod output;
+mod performance;
 mod store;
 mod wall;
 use app::App;
@@ -23,7 +24,11 @@ fn main() -> eframe::Result {
     let bench = arg.as_deref() == Some(std::ffi::OsStr::new("--benchmark"));
     let copy = arg.as_deref() == Some(std::ffi::OsStr::new("--copy"));
     let suite = bench.then(benchmark::Suite::new);
-    let root = if let Some(s) = &suite {
+    let study = copy && std::env::var_os("MULTI_DISPLAY_TRACE_PLAYBACK").is_some();
+    let isolated = study.then(|| tempfile::tempdir().expect("Cannot isolate playback study"));
+    let root = if let Some(folder) = &isolated {
+        folder.path().to_owned()
+    } else if let Some(s) = &suite {
         s.profile()
     } else {
         dirs::data_local_dir()
@@ -34,7 +39,10 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1280., 800.])
         .with_min_inner_size([640., 480.])
-        .with_active(!bench);
+        .with_active(!bench && !study);
+    if study {
+        viewport = viewport.with_position([32., 32.]);
+    }
     if let Some(suite) = suite {
         app.bench = Some(suite)
     } else if copy {
@@ -54,7 +62,13 @@ fn main() -> eframe::Result {
             && store::validate(&w).is_ok()
         {
             app.wall = w;
-            app.reset()
+            app.reset();
+            if args.next().as_deref() == Some(std::ffi::OsStr::new("--mirror-secondary")) {
+                app.displays.mirror = display::screens()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|s| (s.x, s.y) != (0, 0) && s.key != key);
+            }
         }
     } else if let Some(path) = arg
         && let Ok(p) = std::path::absolute(path)
@@ -66,6 +80,7 @@ fn main() -> eframe::Result {
         "Multi-Display",
         eframe::NativeOptions {
             viewport,
+            vsync: true,
             ..Default::default()
         },
         Box::new(move |cc| {
