@@ -1,107 +1,89 @@
 # Multi-Display
 
-Arrange local photos and videos in a single window. Keep a favourite file in place, let the other tiles rotate, or show the live grid on a second screen.
+Arrange photos, animated GIFs and videos from local folders in one window. Lock a favourite file, rotate the other tiles, or mirror the live grid on a second Windows display.
 
-![A tall tile on the left and two smaller tiles on the right, with the hover toolbar visible](docs/grid.png)
+The desktop application and interface use Rust and egui. Both Windows x64 packages include FFmpeg for video, sound and recording. The app reads JPEG, PNG, BMP, GIF and WebP images directly. You do not need to install codecs or change your Windows settings.
 
-## Get started on Windows
+## Start on Windows
 
-If you have the Windows installer, double-click the setup executable and launch **Multi-Display** from Start. The installer includes Electron. To build an installer from this repository, follow the [Windows build instructions](docs/development.md#build-on-windows).
+1. Run `Multi-Display-Rust-Setup.exe` and open **Multi-Display Rust** from Start. For portable use, extract all of `Multi-Display-Rust-Portable.zip`. Keep the `ffmpeg` folder next to `multi-display.exe` when you move the app.
+2. Select **Open media folder** or drop local files on the window.
+3. Move the pointer to see the tile controls. Select **•••** to edit a tile.
+4. Press **S** to open Settings.
 
-1. Select **Open media folder** and choose a folder containing photos or videos.
-2. Hover over a tile to reveal **Previous**, **Next** and **•••**. Open **•••** to choose a specific file, change the crop or adjust rotation.
-3. Press **S** for Settings. Choose **Layout** to change the grid, **Playback** to control rotation and sound, or **Saved** to keep a composition.
+## Edit the grid
 
-**Want sound?** New videos start muted. Hover over a playing video and choose **••• → Video controls → Unmute**. If the video has an audio track, you should now hear it. By default, unmuting one video mutes the others. When a new file rotates in, it starts muted again. To allow several videos to play sound together, turn off **Playback → Rotation & sound → One audible video at a time**.
-
-## Mouse and keyboard controls
-
-| Action | How |
+| Action | Control |
 | --- | --- |
-| Open tile options | Hover and click **•••**, or focus a tile with **Tab** and press **M**. |
-| Lock or unlock | Right-click a tile or press **Enter** on a focused tile. Locked files stay put and locked videos loop. |
-| Browse | Use the hover arrows, **← / →** or **Shift + scroll**. Each tile remembers up to 50 earlier files. |
-| Zoom and pan | Scroll to zoom at the pointer. Left-drag the picture to reposition it. Changing the framing locks the file. |
-| Reset framing | Middle-click the picture or select **Crop & position → Reset framing**. |
-| Spotlight | Double-click to see the full file. Double-click again or press **Esc** to return. |
-| Swap two files | Hold **Shift** and left-drag onto another tile. Release when the destination lights up. Alternatively, select **••• → Swap with…** and click the destination. |
-| Resize tiles | Hover over the line between tiles until it highlights, then left-drag the line. Hold **Alt** to bypass snapping. |
-| Merge tiles | **Ctrl-click** the tile to keep, then click adjoining tiles until they form a rectangle. |
-| Restore a merge | Select **••• → Restore original tiles** to undo one level of merging. |
-| Split a tile | Select **••• → Arrange tile** and choose side by side or top and bottom. The first tile keeps its file. |
-| Cancel | Press **Esc** to cancel a pending swap or merge. |
-| Undo or redo | **Ctrl+Z / Ctrl+Y** or the Settings buttons. The last 40 edits are kept. Automatic rotations do not count as edits. |
-| Control the window | **S** opens Settings, **Space** pauses or resumes all playback, **F** toggles fullscreen and **?** opens the gesture guide. |
+| Lock or unlock a file | Right-click the tile. You can also select a tile with Tab and press Enter. |
+| Browse | Use the hover arrows, arrow keys or Shift + scroll. Each tile remembers up to 50 earlier files. |
+| Open tile options | Select **•••** or press **M**. |
+| Choose a file | Open **Choose media**. Search, filter or sort. Click a thumbnail to lock it in place. Drag it to assign it to another tile. Right-click a thumbnail to mark a favourite. |
+| Zoom and pan | Scroll to zoom at the pointer. Drag the image to move it. Middle-click to reset the framing. |
+| Spotlight | Double-click a tile. Press Esc to return. Hidden videos pause unless another display or a recording needs them. |
+| Performance | Press F3 to show or hide performance readings. You can also use **Settings → Playback → Performance overlay**. |
+| Swap | Shift-drag to another tile or select **Swap with…** and click the destination. |
+| Resize | Drag a highlighted divider. Enable snapping in **Layout**. Hold Alt to bypass it. |
+| Merge | Ctrl-click the tile to keep. Click adjoining tiles until the selection forms a rectangle. Press Esc to cancel. |
+| Restore a merge | Select **Restore original tiles** in the tile menu. |
+| Split | Select **Side by side** or **Top and bottom**. |
+| Undo and redo | Press Ctrl+Z or Ctrl+Y. History keeps 40 edits. |
+| Pause or resume | Press Space. |
+| Fullscreen | Press F. |
+| Help | Press **?**. |
 
-## Arrange the grid
+**Layout** supports up to 48 tiles. **Uniform** uses equal slots. **Masonry** varies tile sizes. **Smart** uses file dimensions to reduce cropping. **Optimize current grid** keeps the files and locks. Use Undo to restore the previous arrangement.
 
-**Drag the picture to move its contents. Drag its edge to change the tile size.** In the example above, dragging the vertical line to the right widens the sunset and narrows both pictures on the right. Dragging the horizontal line changes only the two pictures on the right.
+Add up to 16 source folders. Select **Include subfolders** to scan nested folders. Folder watching starts on. Missing locked files keep their places. Drop files from Explorer onto a tile to assign them in order. Additional files use unlocked tiles.
 
-- **Layout → Snap dividers into alignment** is optional. When resizing, a divider snaps into place within 7 pixels of another edge or a half, third or quarter of the grid. Hold Alt to bypass snapping.
-- Hold Ctrl to see merge options. After choosing the first tile, hovering a neighbour previews the combined area. **… → Restore original tiles** restores the original files, crops, locks and internal divisions inside the current bounds, one merge at a time. Other edits stay in place. The command appears when the restored group fits the 48-tile limit.
-
-To merge a wide tile above two smaller ones, Ctrl-click the wide tile and then click each lower tile. Dashed outlines show which tiles are still needed. After merging, you can restore the group from the tile menu, even after resizing it.
-
-![Tile menu showing Swap with, Restore original tiles and Arrange tile](docs/tile-menu.png)
-
-Choose **Uniform** for equal slots, **Masonry** for varied sizes or **Smart masonry** to fit the grid to the shapes of the files. **Visible Slots** supports up to 48 tiles. Changing the slot count or grid mode starts a new layout. Changing the gap or resizing the window preserves merged spans.
-
-**Optimize Current Grid** rearranges the visible files to reduce cropping. It keeps locks and supports merged layouts. Use Undo to return to the previous arrangement. For masonry layouts, choose **Keep Grid** or **Redraw Grid** to control how the layout changes during rotation.
-
-## Choose files and folders
-
-**Source folders** adds up to 16 folders to one window. The first folder owns the saved layouts. Watching is enabled by default. Added files enter the rotation pool, and missing locked files keep their places. Turn on **Source folders → Include subfolders** to scan and watch nested folders. It starts off. Links and junctions are skipped.
-
-- **••• → Choose media** lets you search for a file and click its thumbnail or drag it to another tile. The chosen file locks in place. Changing **Rotate this tile from** assigns a source folder and unlocks that tile.
-- Drop photos or videos from Explorer onto a tile. The first file goes to that tile, then any additional files fill unlocked tiles in order. Only the files you drop are added. Ctrl+Z reverses the drop. **Show in Explorer** locates the original.
-- In **Choose media**, use the size slider, search, sort and filters to narrow the results. Hover a video for a muted preview. Star files here or in the tile menu. Favourites are stored locally by file path.
-- **… → Rotation** controls what a tile shows automatically. Choose photos, videos or both, a shape, and whether to show only favourites. A type set on the tile overrides the grid type. Source, favourites and video limit restrictions still apply. Locked tiles retain their file until unlocked.
-- Set **Change every** to a number of seconds to give a tile its own timer. Shorter videos repeat until the timer expires. Leave it blank for the usual photo timer and video end behaviour. Static mode, lock, pause and timed section loops take priority.
-- Choose **••• → Ignore media** to remove a file from rotation. Restore it in **Saved** or press **Ctrl+Z**.
-
-### Crop memory
-
-Crops are independent by default. **Crop & position → Remember crops in this tile** saves up to 50 file framings for this tile. Turning it off leaves the current view alone and stops reapplying crops. Middle-click or choose **Reset framing** to clear the current file’s crop. **Forget saved crops in this tile** clears the list without changing the displayed frame. Ctrl+Z undoes these edits.
+Use **Crop and position** to select Crop or Fit and adjust the framing. Enable **Remember crops in this tile** to store up to 50 framings for that tile. Use **Rotation** to set a source folder, media type, shape, favourites filter or time interval. Use **Ignore media** to exclude a file. Restore it in **Saved**.
 
 ## Playback and output
 
-**••• → Video controls** offers pause, mute, seek, speed and a timed loop. A section loop keeps the video on its tile until cleared.
+On Windows, the app uses the graphics processor for compatible videos when the driver supports sharing Direct3D 11 textures with OpenGL. If Windows cannot play a file this way, the app automatically uses the bundled FFmpeg tools. The grid slows its refresh rate when the tiles are still or paused.
 
-**Shuffle unlocked** changes files without moving the tiles. It leaves locked tiles alone and works even when playback is paused. Ctrl+Z undoes the entire shuffle.
+The app sizes video frames for each tile. It accounts for zoom, display scaling and larger mirrored or recorded output. Some codecs still decode the full source frame before scaling it. After you resize a tile, the app waits briefly for the new size to settle.
 
-Under **Playback → Rotation & sound**, holding a tile during hover and limiting sound to one video are on by default. The hover hold ends when the pointer leaves or controls fade. Videos keep playing while held. Favourites-only rotation and random video starts are optional. Random starts apply to newly loaded clips longer than ten seconds, with at least five seconds remaining. Exact saved positions and section loops take priority.
+### Playback on large grids
 
-- **Static** keeps each file in place and loops videos.
-- **Slideshow** staggers photo changes. By default, unlocked videos rotate when they end. Choosing Loop can gradually fill a mixed grid with videos.
-- **Dynamic** switches to Smart and animates changes on rotation. Manual layouts stay fixed. Reselect Dynamic after switching modes to allow the grid to rearrange again.
-- **Balance photos and videos** sets the desired number of videos, the maximum and the preference for similar shapes. Locked and manually chosen files take precedence. Target counts depend on available files. The shuffled pool prefers unseen eligible files and avoids visible duplicates when possible.
+The app reserves Windows video players for up to 25 tiles per window. It also limits the combined source size to the equivalent of sixteen 1080p videos. This allows four 4K videos. Additional videos use FFmpeg at up to 15 frames per second. Their longest edge normally stays at or below 480 pixels. These tiles can use more CPU. When a slot opens, the app can return a video to Windows playback.
 
-In **Playback → Displays & export**, move this window to a display or open an independent copy. The copy starts with the same files, positions and playback settings. PNG export and live, silent WebM recording use the grid aspect ratio at widths of 1920, 2560 or 3840 pixels. Recording stops after 60 seconds or when you press Stop. Controls and lock badges stay out of the export.
+If the graphics processor stays busy, the app reduces the size of the Windows video frames in steps. It restores detail after the load falls. Spotlight, zoomed tiles and recording keep their requested dimensions. Press F3 to check the scale and the number of rate-limited videos.
 
-### Mirror the live grid
+### Read the performance overlay
 
-Use **Settings → Playback → Show Grid on Display** for a connected display. The second screen follows your edits and stays muted. Use **New window** instead if you want to edit the two grids independently.
+The overlay appears only in the control window. It updates about once a second. Close it with **F3** to stop collecting system counters.
 
-### Show the grid on a wireless display
+- **CPU** gives the percentage of total processor capacity used by this window and its video helpers. **GPU** shows their busiest graphics engine. The memory reading is private memory in mebibytes (MiB).
+- **Hz** is the display refresh target. **FPS** shows interface updates per second and average video frames transferred per second. Paused tiles can lower the average. Suspended tiles do not count.
+- **D3D11** counts Windows playback sessions that use Direct3D 11 textures. **FFmpeg** counts software players. **Suspended** counts players that Spotlight has paused.
+- **Grid scale** gives the target size of each eligible video frame as a percentage of its usual width and height. The count beside it shows how many videos have a 15 FPS limit.
+- **Drops / sample** counts dropped frames reported by Windows during the latest interval. A dash means no reading is available. The counters cannot verify that the monitor displayed every transferred frame.
 
-1. Enable Miracast on the TV or projector.
-2. Click **Cast** in Multi-Display.
-3. Select your TV or projector in the Windows picker.
+### Playback controls
 
-Multi-Display opens the live grid full-screen when Windows connects. The controls stay in the original window. Click **Stop Cast** to end the session.
+GIFs play in the grid and on the mirrored display. Press Space to pause or resume the grid. Gallery thumbnails stay still. PNG captures the current frame. WebM records the animation.
 
-## Saving and resuming
+**Static** keeps the current files. **Slideshow** changes unlocked files. **Dynamic** also rearranges automatic grids. **Shuffle unlocked** works while paused.
 
-Open **Saved** to browse previews and choose what to keep.
+Videos start muted. Open **Video controls** and clear **Muted** for sound. You can pause, seek, set the speed or set a loop start and end. The default audio setting allows one audible video.
 
-- **Layout and locked files** keeps settings, geometry, sources, locked files, rotation rules, remembered crops, merge history and the ignored list. Unlocked tiles draw from the current pool.
-- **Exact composition** also captures the unlocked files, framing, pause state, video positions, speed, mute and loop settings. Playback continues when a playing composition opens. Pause before saving to return to a specific frame.
-- **Template for any folder** shares geometry and grid settings across folders without storing file choices or ignored files.
+In **Playback**, select **Move here**, **New window**, or **Show grid** for a Windows display. The mirror shares the decoded frames and excludes controls. An independent window starts with a copy of the current grid.
 
-**Remember for next launch** stores the main window locally. A clean close or saving on exit also updates it. Use **Resume last session** on the welcome screen. Saved layouts reference the originals on disk. They do not copy the files.
+To connect a wireless display, select **Cast** and choose a receiver in the Windows picker. Windows may switch to an extended desktop. Select **Stop showing grid** to disconnect the receiver that the app connected.
 
-Choose **Save New** for a separate layout or **Overwrite** to update the selected one. Deleting a saved layout leaves the current grid intact.
+Choose an export width of 1920, 2560 or 3840 pixels. **Save PNG** captures the grid. **Record WebM** records silent video for up to 60 seconds. Exports use the frames available to the viewer. Source resolution, tile count and computer speed can affect output quality.
 
-## Development
+## Save and resume
 
-See [Development and testing](docs/development.md) for setup, packaging, layout internals and benchmarks.
+In **Saved**, select a saved name to load it. Hover over the name for a preview. Choose a save mode before you select **Save new** or **Overwrite**.
+
+- **Layout** keeps settings, sources, geometry and locked files.
+- **Exact** also keeps unlocked files, crops, video positions and playback settings.
+- **Template** shares the arrangement across folders without file choices.
+
+The first folder owns the saved layouts. The app stores file references. It does not copy your media. Deleting a saved layout leaves the current grid open. Select **Remember for next launch** or close the main window to save a session. Select **Resume last session** on the welcome screen.
+
+On Windows, Rust data lives in `%LOCALAPPDATA%\Multi-Display-Rust`. If a folder or template list has no Rust save file, the app looks for version 1 layouts under `%APPDATA%\Multi-Display`. The first edit saves the converted list separately. The old Electron session and favourites remain in Electron storage.
+
+See [Development and testing](docs/development.md) for build and benchmark instructions.

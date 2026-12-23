@@ -2,49 +2,84 @@
 
 ## Build on Windows
 
-Install Git and a current Node.js LTS release with npm. In PowerShell, run the following commands.
+Install Rust 1.89 or later with the Microsoft compiler tools and a Windows SDK. Build and start the application from the repository root.
 
 ```powershell
-git clone https://github.com/LouisVA/Multi-Display.git
-Set-Location Multi-Display
-npm ci
-npm run dist
+cargo build --release --locked
+cargo run --release --locked
 ```
 
-Open the `dist` folder and run the Windows setup executable. For development, run `npm start` after `npm ci` to launch the app directly.
+You can pass a media folder as the first argument to `target\release\multi-display.exe`. The app uses egui with the OpenGL renderer. Windows display controls use the Windows display configuration API. Other platforms have no monitor picker or Cast integration in this version.
 
-## Layout and media loading
+For local development, copy the packaged `ffmpeg` folder into `target\release` or put `ffmpeg.exe`, `ffprobe.exe` and `ffplay.exe` on your `PATH`. The app uses `ffmpeg\bin` beside its executable when that directory exists. A packaged copy can run offline. GIF playback works in the Rust executable alone.
 
-The smart masonry mode aims to minimize cropping by matching the visible media set to a full-frame masonry partition.
-It calculates the layout in a background worker so the controls can remain responsive.
+## Package for Windows x64
 
-The app loads visible media first. It does not wait for dimensions from the whole folder.
-It runs at most four metadata probes at once and releases video resources when a tile changes.
-It caches up to 2,000 media dimensions between sessions. The saved cache has a text size limit.
-File size or modification time changes invalidate cached dimensions. Failed probes are not saved.
+Install Node.js and put NSIS 3 on your `PATH`. Run `npm run dist` from the repository root. This produces `dist\Multi-Display-Rust-Setup.exe` and `dist\Multi-Display-Rust-Portable.zip`. The per-user installer registers a separate Windows application. It leaves the user's data in place on uninstall.
 
-## Tests
+`scripts/windows.cjs` uses Windows `curl.exe` and `tar.exe`. The first build downloads a pinned [FFmpeg-Builds release](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45) and the accompanying GPL text. Each build verifies the SHA-256 checksums in `%LOCALAPPDATA%\Multi-Display-Build\cache`. It checks that all three programs start before it packages them with their shared libraries. Both packages include the license texts, source links and build details under `ffmpeg`. When changing the build, update the checksums, source revision and list of libraries in the uninstaller.
 
-Run `npm test` to check layout scoring and grid coverage against cases from the original app.
-Run `npm run benchmark` for the complete app benchmark. It runs eleven cases three times each:
+The npm commands are convenience scripts. The application does not load JavaScript, Node.js or Electron. The benchmark launcher uses Node.js built-in modules. There are no npm dependencies to install.
 
-- Show the first grid in a folder with 1,000 images.
-- Limit concurrent metadata probes.
-- Calculate a Smart layout while the interface event loop continues.
-- Cancel old layout work after a grid change.
-- Release video sources after rotation and grid removal.
-- Reuse cached dimensions, invalidate changed files, and handle failed or stalled probes.
-- Check tile locking and swapping, ignored media, saved layout geometry, missing locked media, UI prompts, and preset storage.
-- Check Ctrl-click tile merging, partial selections, valid and invalid shapes, released media, locks, and saved merged layouts.
-- Check Smart Grid optimization quality, identity preservation, Undo, and optimized preset save/load.
-- Check saved-layout deletion, confirmation and cancel behavior, clean and dirty draft handling, folder isolation, and the empty-list state.
-- Show a grid on a second display. Check playback, merged tiles, media rotation, and cleanup when the display disconnects. On Windows, check that the Cast button starts and stops the grid after a receiver is selected.
+## Rust source
 
-The benchmark also checks swaps, Explorer file drops, nested merge restoration, rotation rules, favourites and audio focus. It runs a separate editing check in a fresh renderer. It covers gap and resize stability, pausing during transitions, file choice, crop history, splitting, undo and redo, resized composition persistence, template scope, canvas export, video settings and restoring the last ignored file.
+- `rust/app.rs` and `rust/app/` handle window updates, settings, tile input, playback and export controls.
+- `rust/wall.rs` holds the editable state, file selection rules, crop memory and undo history.
+- `rust/layout.rs` stores edges as fractions of the viewport. Smart layout compares horizontal and vertical bands. It gives priority to avoiding severe crops. Cancelling a job drops its result channel and signals the worker to stop.
+- `rust/media.rs` uses four background workers. The app requests visible files first. Shape filters can request more dimensions. The disk cache keeps up to 2,000 entries. The app checks file size and modification time on rescan. Software playback uses FFmpeg with a bounded frame queue.
+- `rust/gpu.rs` uses [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-onvideostreamtick) for compatible MP4, MOV, M4V, AVI and MKV files. The engine handles the playback clock, decoding and audio. It transfers new frames to a Direct3D 11 texture. The OpenGL renderer shares the texture through WGL. Only exports read pixels back to the CPU. Driver or playback errors switch the tile to FFmpeg.
+- An idle grid waits up to 750 ms before it checks for changes. Input and GIF deadlines can wake it earlier. Pending work, playing video, transitions and recording use shorter deadlines.
+- Windows reports the current refresh rate through the display configuration API. The video timer uses that rate with vertical synchronization. Mirroring uses the slower display as its target. The app batches shared texture unlocks and locks across all ready video tiles.
+- Video surfaces follow physical tile dimensions, crop, zoom, Spotlight and output size. The long edge rounds up to a multiple of 16 pixels and never exceeds the source size. The app waits 180 ms after a size change before replacing a surface. Media Foundation and FFmpeg can still decode full source frames internally.
+- `rust/performance.rs` samples Windows process time, private bytes and GPU engine counters on a background thread when the overlay is visible or two or more Windows players are active. Two consecutive samples at 92% load or higher reduce the target dimensions by 25 percentage points, down to 50%. Five consecutive samples at or below 72% restore one step. Missing readings do not trigger a resize.
+- `rust/adaptive.rs` budgets 25 Windows sessions and 33,177,600 source pixels per window. One oversized video can use the entire budget. These defaults come from measurements on an AMD Ryzen 5 5500U. Each Windows session counts even when paused. Existing players keep priority. A video in Spotlight can reclaim a slot. The budget limits Windows sessions, not total CPU load. FFmpeg skips non-reference frames for overflow videos and produces 15 frames per second before scaling. Its output can include repeated frames.
+- `rust/animation.rs` composites indexed GIF rectangles in a background thread. Tiles that show the same GIF share a decoder. It queues up to two frames. Short loops reuse up to 2 MiB of indexed frame data per animation. Longer loops stream from disk. Hidden GIFs stop advancing in Spotlight unless the mirror or recorder needs them.
+- `rust/output.rs` composes grid pixels for PNG and silent WebM output. `rust/display.rs` handles display changes and the Windows wireless picker.
+- `rust/store.rs` scans sources and saves files with a temporary file and atomic replacement. A file lock serializes changes from multiple windows. `rust/legacy.rs` reads version 1 layout files without writing to the original location.
 
-The display test can simulate a second screen and mocks the wireless connection. Test with a real Miracast receiver to verify pairing.
+## Verification
 
-The benchmark uses the installed Electron runtime and a small local video fixture.
-It has no paid model calls or AI scoring tiers. It allows 32 MiB for temporary files.
-It requires 10 GiB of free disk space after that allowance. An explicitly agreed exception can be set with
-`MULTI_DISPLAY_BENCHMARK_MIN_FREE_GIB`. Results are saved in `out/benchmark-results.json`.
+Run the checks from the repository root. The optional GPU test below requires a Windows desktop.
+
+```powershell
+cargo fmt --check
+cargo clippy --release --locked --all-targets -- -D warnings
+cargo test --release --locked
+npm run benchmark -- --prepare-only
+npm run benchmark
+```
+
+To check the GPU path, use an FFmpeg build with the `libx264` encoder to generate a test video. The following test requires a compatible video driver. It checks the displayed colours through the export path, pause, seek and looping. It fails if the app switches to software playback.
+
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+ffmpeg -f lavfi -i "testsrc2=s=1280x720:r=30" -t 10 -c:v libx264 -preset veryfast -b:v 1900k -pix_fmt yuv420p -an out/testsrc2.mp4
+$env:MULTI_DISPLAY_TEST_MP4 = (Resolve-Path out/testsrc2.mp4).Path
+cargo test --release --locked -- --include-ignored
+```
+
+Set `MULTI_DISPLAY_TEST_MIRROR=1` before the opt-in GPU test to verify each extended display in turn. The test checks the actual output position and size in physical pixels for five consecutive updates. At least one extended display must be available.
+
+Set `MULTI_DISPLAY_TRACE_PLAYBACK=1` and redirect standard error to record tile counts, video positions, loop counts, surface sizes, suspension, dropped frames and cumulative frame transfers. The native flag identifies the Windows playback path. Use the Windows GPU engine counters to confirm hardware decoding. A transfer count measures frames ready for drawing. It cannot confirm what the display physically presented.
+
+The [Windows resource comparison](../tests/performance/README.md) runs separate playback workloads against the Electron reference. See the [adaptive playback results and mixed scaling verification](adaptive-playback.md) and [earlier measurements](performance.md). The comparison does not replace the regression benchmark.
+
+The tests use the original `tests/layout-cases.json` fixtures to check full coverage and crop quality for both initial and refreshed grids. They also check mixed aspect ratios, resizing, merging, zoom, rotation, folder recursion, concurrent writes, corrupt stores and conversion of a version 1 layout.
+
+The original launcher used Electron to inject scripts into browser windows. An egui window has no browser document or preload bridge. The same `tests/electron-runner.cjs` now prepares the fixtures and starts the release executable. The preparation command verifies the executable and fixtures without running any cases. The full command opens the native application with an isolated profile. It runs 11 cases three times each.
+
+1. Load a 12-tile grid from 1,000 images. Allow 500 ms for the first grid, including two frame updates.
+2. Check that up to four workers measure 100 files.
+3. Check that the interface continues to update during Smart layout.
+4. Cancel obsolete layout work and switch to Uniform.
+5. Decode the 48 by 32 video, check two loops, replace the file and remove the grid.
+6. Reuse the dimension cache. Invalidate a changed file and exclude failed measurements.
+7. Send right-click, Shift-drag and file-drop events through egui. Check Undo, missing pins, ignored files and saved geometry.
+8. Send Ctrl-click events. Check partial merges, nested merges, persistence and restoration.
+9. Check crop improvement, file identity, locks, Undo, Redo and saved optimization.
+10. Check deletion, folder isolation, empty lists and preservation of clean and dirty grids.
+11. Open a native fullscreen output with a simulated receiver. Change the grid and disconnect the display.
+
+The editing checks also cover split, crop history, template scope, playback settings, sound focus, favourites, ignored files, PNG and WebM. Results go to `out/benchmark-results.json`. The launcher allows 32 MiB for fixtures and requires a further 10 GiB of free space. It uses deterministic checks and performance limits. There are no model calls.
+
+The native checks cover a different interface. They do not reproduce every assertion from the archived [Electron tests](../tests/electron-reference/). Some checks call the Rust model directly. Use a real Windows desktop to verify file dialogs, Explorer gestures, audible playback, mixed display scaling and wireless pairing. A simulated receiver cannot verify the physical connection.
