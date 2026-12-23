@@ -58,9 +58,11 @@ $env:MULTI_DISPLAY_TEST_MP4 = (Resolve-Path out/testsrc2.mp4).Path
 cargo test --release --locked -- --include-ignored
 ```
 
+Set `MULTI_DISPLAY_TEST_MIRROR=1` before the opt-in GPU test to verify each extended display in turn. The test checks the actual output position and size in physical pixels for five consecutive updates. At least one extended display must be available.
+
 Set `MULTI_DISPLAY_TRACE_PLAYBACK=1` and redirect standard error to record tile counts, video positions, loop counts, surface sizes, suspension, dropped frames and cumulative frame transfers. The native flag identifies the Windows playback path. Use the Windows GPU engine counters to confirm hardware decoding. A transfer count measures frames ready for drawing. It cannot confirm what the display physically presented.
 
-The [Windows resource comparison](../tests/performance/README.md) runs separate playback workloads against the Electron reference. See the [measurements and incomplete trials](performance.md). The comparison does not replace the regression benchmark.
+The [Windows resource comparison](../tests/performance/README.md) runs separate playback workloads against the Electron reference. See the [adaptive playback results and mixed scaling verification](adaptive-playback.md) and [earlier measurements](performance.md). The comparison does not replace the regression benchmark.
 
 The tests use the original `tests/layout-cases.json` fixtures to check full coverage and crop quality for both initial and refreshed grids. They also check mixed aspect ratios, resizing, merging, zoom, rotation, folder recursion, concurrent writes, corrupt stores and conversion of a version 1 layout.
 

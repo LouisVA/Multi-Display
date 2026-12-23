@@ -8,6 +8,35 @@ pub(super) enum Drag {
     Swap(usize),
 }
 const ACCENT: Color32 = Color32::from_rgb(98, 226, 194);
+
+fn output_rect(screen: &crate::display::Screen, pixels_per_point: f32) -> Rect {
+    Rect::from_min_size(
+        pos2(screen.x as f32, screen.y as f32) / pixels_per_point,
+        vec2(screen.width as f32, screen.height as f32) / pixels_per_point,
+    )
+}
+
+#[test]
+fn mirror_uses_output_scale_for_size_and_desktop_offset() {
+    let mut screen = crate::display::Screen {
+        key: "external".into(),
+        x: 1920,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        hz: 60.,
+        wireless: false,
+    };
+    let output = output_rect(&screen, 1.);
+    assert_eq!(output.min, pos2(1920., 0.));
+    assert_eq!(output.size(), vec2(1920., 1080.));
+    screen.x = -3840;
+    screen.y = -120;
+    let output = output_rect(&screen, 1.25);
+    assert_eq!(output.min, pos2(-3072., -96.));
+    assert_eq!(output.size(), vec2(1536., 864.));
+}
+
 fn frame(a: Bounds, rect: Rect, gap: f32) -> Rect {
     let v = rect.size() + Vec2::splat(gap);
     Rect::from_min_max(
@@ -113,15 +142,40 @@ impl App {
     }
     pub(super) fn mirror(&self, ctx: &Context) {
         if let Some(s) = &self.displays.mirror {
-            let scale = ctx.pixels_per_point();
+            let id = ViewportId::from_hash_of(&s.key);
+            // The parent scale is only a hint until the output window exists.
+            let scale = ctx
+                .input(|i| {
+                    i.raw
+                        .viewports
+                        .get(&id)
+                        .and_then(|v| v.native_pixels_per_point)
+                })
+                .map_or_else(
+                    || ctx.pixels_per_point(),
+                    |native| native * ctx.zoom_factor(),
+                );
+            let target = output_rect(s, scale);
             let view = ViewportBuilder::default()
                 .with_title("Multi-Display Output")
                 .with_active(false)
                 .with_decorations(false)
-                .with_position(pos2(s.x as f32 / scale, s.y as f32 / scale))
-                .with_inner_size(vec2(s.width as f32 / scale, s.height as f32 / scale))
+                .with_position(target.min)
+                .with_inner_size(target.size())
                 .with_fullscreen(true);
-            ctx.show_viewport_immediate(ViewportId::from_hash_of(&s.key), view, |other, _| {
+            ctx.show_viewport_immediate(id, view, |other, _| {
+                // A monitor change can update the output DPI after creation.
+                // Correct only real pixel differences, never rounding noise.
+                let scale = other.pixels_per_point();
+                let target = output_rect(s, scale);
+                if let Some(actual) = other.input(|i| i.viewport().outer_rect) {
+                    if (actual.min - target.min).abs().max_elem() * scale >= 0.5 {
+                        other.send_viewport_cmd(ViewportCommand::OuterPosition(target.min));
+                    }
+                    if (actual.size() - target.size()).abs().max_elem() * scale >= 0.5 {
+                        other.send_viewport_cmd(ViewportCommand::InnerSize(target.size()));
+                    }
+                }
                 self.draw(other, true)
             });
         }

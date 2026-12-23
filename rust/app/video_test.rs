@@ -10,6 +10,8 @@ struct Check {
     at: f32,
     paused: Instant,
     hidden_frames: u64,
+    outputs: Vec<crate::display::Screen>,
+    settled: u8,
     done: Rc<Cell<bool>>,
 }
 
@@ -23,6 +25,7 @@ impl eframe::App for Check {
         ctx.request_repaint_after(Duration::from_millis(12));
         self.app.tick_frame(ctx, 0.016, Some(frame));
         self.app.canvas(ctx);
+        self.app.mirror(ctx);
         let Some(player) = self.app.players.get(&0) else {
             return;
         };
@@ -72,8 +75,33 @@ impl eframe::App for Check {
                 assert!(player.frames() > 5);
                 assert!(!self.app.players[&1].suspended);
                 assert!(self.app.players[&1].frames() > self.hidden_frames);
-                self.done.set(true);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.phase = 6;
+            }
+            6 => {
+                let Some(screen) = self.outputs.last() else {
+                    self.done.set(true);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                };
+                self.app.displays.mirror = Some(screen.clone());
+                let id = egui::ViewportId::from_hash_of(&screen.key);
+                let zoom = ctx.zoom_factor();
+                let actual = ctx.input(|i| {
+                    let info = i.raw.viewports.get(&id)?;
+                    Some(info.outer_rect? * (info.native_pixels_per_point? * zoom))
+                });
+                let matched = actual.is_some_and(|r| {
+                    r.min.x.round() as i32 == screen.x
+                        && r.min.y.round() as i32 == screen.y
+                        && r.width().round() as u32 == screen.width
+                        && r.height().round() as u32 == screen.height
+                });
+                self.settled = if matched { self.settled + 1 } else { 0 };
+                if self.settled >= 5 {
+                    println!("Confirmed mirror bounds {actual:?} on {}", screen.key);
+                    self.outputs.pop();
+                    self.settled = 0;
+                }
             }
             _ => {}
         }
@@ -105,6 +133,21 @@ fn native_playback() {
         at: 0.,
         paused: Instant::now(),
         hidden_frames: 0,
+        outputs: if std::env::var_os("MULTI_DISPLAY_TEST_MIRROR").is_some() {
+            let screens: Vec<_> = crate::display::screens()
+                .unwrap()
+                .into_iter()
+                .filter(|s| (s.x, s.y) != (0, 0))
+                .collect();
+            assert!(
+                !screens.is_empty(),
+                "Attach an extended display for the mirror test"
+            );
+            screens
+        } else {
+            Vec::new()
+        },
+        settled: 0,
         done: done.clone(),
     };
     let options = eframe::NativeOptions {
