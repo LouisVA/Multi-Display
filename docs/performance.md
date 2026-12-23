@@ -53,3 +53,11 @@ The frame rate is the median across video tiles in each trial. Rust counts trans
 - Both apps opened windows on two monitors in the mirror test. Electron showed motion in both windows in all three trials. Rust reported about 30 transfers per second per video. Windows captured changes in only one Rust window in each trial. These trials failed the motion check. The saved counters do not identify which window changed.
 - During five minutes of looping playback, private memory rose by 14.57 MiB for Rust and 6.98 MiB for Electron. This compares the last 30 samples with the first 30. The results do not establish a memory leak. One Electron run started near 802 MiB and ended near 463 MiB. The three Electron run averages ranged from 470 to 827 MiB.
 - Windows provided no usable power readings. These tests cannot compare energy consumption.
+
+## Separate two-monitor check
+
+The same Rust executable played four 720p videos on two 1920 × 1080 displays at 60 Hz. The original window capture returned a blank output even when the second monitor showed moving video. Desktop Duplication found motion in all four tiles in all nine comparisons between ten successive frames. This confirms playback on the second display on this PC. It does not measure synchronization between the displays.
+
+The follow-up used three trials per app. In two Rust trials, all four output tiles changed in five of five comparisons. The main window also changed. In one of these trials, the original output window capture reported no change. The capture tool produced no frames in the third Rust trial. Electron's four output frame counters advanced in each trial, but the window visibility check rejected all three captures. There is no valid three-run performance comparison for this follow-up.
+
+The test now accepts child windows of the output, limits capture threads and saves the first error from FFmpeg. Five offline tests passed. The original 144 trials above retain their original status.

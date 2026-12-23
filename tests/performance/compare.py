@@ -21,6 +21,8 @@ import win32pdh as pdh
 import win32process
 import win32ui
 
+from mirror import check_output
+
 ROOT = Path(__file__).resolve().parents[2]
 RUST = ROOT / 'target/release/multi-display.exe'
 SIZES = (4, 9, 16, 25, 36)
@@ -246,13 +248,19 @@ def sample(proc, trace, case, seconds, result):
         handles = windows(proc.pid)
         if kind=='mirror':
             monitors = {int(win32api.MonitorFromWindow(h, 2)) for h in handles}
-            if len(monitors)<2:
+            if len(handles) != 2 or len(monitors) != 2:
                 raise RuntimeError('Two distinct monitors not detected')
         if not handles:
             raise RuntimeError('No test window')
         previous = [signature(h) for h in handles]
         time.sleep(.38)
-        result['changingWindows'] = sum(signature(h)!=sig for h,sig in zip(handles,previous))
+        changed = {h: signature(h) != sig for h, sig in zip(handles, previous)}
+        if kind == 'mirror':
+            output, counts = check_output(handles, RUST.parent/'ffmpeg/bin/ffmpeg.exe')
+            result['outputWindowChanged'] = changed[output]
+            result['outputMotionSamples'] = counts
+            changed[output] = all(count >= 3 for count in counts)
+        result['changingWindows'] = sum(changed.values())
         if result['changingWindows'] < (2 if kind=='mirror' else 1):
             raise RuntimeError('Test window images did not change')
     result['completed'] = True
@@ -335,6 +343,11 @@ def main():
     plan=dict(executable=hashlib.sha256(RUST.read_bytes()).hexdigest(),reference=revision,
               cases=CASES,repetitions=3,logicalCPUs=os.cpu_count(),modelCalls=0)
     if args.prepare_only:
+        if any(case[0] == 'mirror' for case in CASES):
+            probe = subprocess.run([RUST.parent/'ffmpeg/bin/ffmpeg.exe', '-hide_banner',
+                                    '-filters'], capture_output=True, check=True)
+            if b'ddagrab' not in probe.stdout:
+                raise RuntimeError('The mirror check needs FFmpeg with ddagrab')
         for case in CASES:
             with tempfile.TemporaryDirectory(dir=args.out) as temp:
                 folder=Path(temp)/'input'
