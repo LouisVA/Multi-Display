@@ -360,6 +360,28 @@ impl App {
         let mut rotate = vec![];
         self.players
             .retain(|i, v| self.wall.tiles.get(*i).and_then(|t| t.file.as_ref()) == Some(&v.path));
+        // Prefer existing decoders. Reserve even paused sessions because
+        // Windows retains their reference frames. An overflow tile entering
+        // Spotlight can reclaim the hidden slots without moving its clock.
+        let mut budget = crate::adaptive::Budget::default();
+        let promoted = self.spot.filter(|i| {
+            self.players.get(i).is_some_and(|p| {
+                p.limited()
+                    && self
+                        .library
+                        .info
+                        .get(&p.path)
+                        .is_some_and(|meta| budget.reserve(meta.width, meta.height))
+            })
+        });
+        self.players.retain(|_, player| {
+            !player.native()
+                || self
+                    .library
+                    .info
+                    .get(&player.path)
+                    .is_some_and(|meta| budget.reserve(meta.width, meta.height))
+        });
         let mut keep = HashSet::new();
         for (i, t) in self.wall.tiles.iter_mut().enumerate() {
             let Some(p) = &t.file else { continue };
@@ -401,9 +423,24 @@ impl App {
                 }
                 let v = &mut t.video;
                 if self.players.get(&i).is_some_and(|player| {
-                    player.position > v.time + 0.05 || v.time > player.position + 1.
+                    player.position > v.time + 0.05
+                        || (player.native() && v.time > player.position + 1.)
                 }) {
                     Player::seek(&mut self.players, i, v.time);
+                }
+                let needs_slot = self.players.get(&i).is_none_or(Player::limited);
+                let limited =
+                    needs_slot && promoted != Some(i) && !budget.reserve(meta.width, meta.height);
+                if needs_slot && !limited {
+                    self.players.remove(&i);
+                }
+                let protected = self.spot == Some(i) || recording.is_some() || t.crop.zoom > 1.;
+                if !protected {
+                    if limited {
+                        limit = limit.min(480);
+                    } else if self.players.get(&i).is_none_or(Player::native) {
+                        limit = self.performance.quality.limit(limit);
+                    }
                 }
                 if let std::collections::hash_map::Entry::Vacant(slot) = self.players.entry(i) {
                     if s.random_start
@@ -414,17 +451,23 @@ impl App {
                     {
                         v.time = rand::rng().random_range(0.0..meta.duration - 5.)
                     }
-                    let accelerated = frame.as_deref_mut().and_then(|_frame| {
-                        #[cfg(windows)]
-                        {
-                            Player::accelerated(&self.gpu, _frame, p, meta, limit, v.time)
-                        }
-                        #[cfg(not(windows))]
-                        {
-                            None
-                        }
-                    });
-                    match accelerated.map_or_else(|| Player::open(p, meta, limit, v.time), Ok) {
+                    let accelerated =
+                        frame
+                            .as_deref_mut()
+                            .filter(|_| !limited)
+                            .and_then(|_frame| {
+                                #[cfg(windows)]
+                                {
+                                    Player::accelerated(&self.gpu, _frame, p, meta, limit, v.time)
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    None
+                                }
+                            });
+                    match accelerated
+                        .map_or_else(|| Player::software(p, meta, limit, v.time, limited), Ok)
+                    {
                         Ok(player) => {
                             slot.insert(player);
                         }
@@ -527,7 +570,7 @@ impl App {
         *last = ms;
         let mut videos = Vec::new();
         for (i, p) in &self.players {
-            videos.push(serde_json::json!({"tile":i,"native":p.native(),"frames":p.frames(),"position":p.position,"loops":p.loops,"size":p.dimensions(),"suspended":p.suspended,"dropped":p.drops()}));
+            videos.push(serde_json::json!({"tile":i,"native":p.native(),"limited":p.limited(),"frames":p.frames(),"position":p.position,"loops":p.loops,"size":p.dimensions(),"suspended":p.suspended,"dropped":p.drops()}));
         }
         let visible = (0..self.wall.tiles.len())
             .filter(|&i| self.picture(i).is_some())
@@ -535,7 +578,7 @@ impl App {
         eprintln!(
             "{}",
             serde_json::json!({"ms":ms, "visible":visible, "videos":videos,
-                "mirror":self.displays.mirror.is_some(),
+                "mirror":self.displays.mirror.is_some(),"scale_percent":self.performance.quality.percent(),
                 "gif_frames":self.library.pictures.values().map(|p|p.advances).sum::<u64>()})
         );
     }
@@ -610,7 +653,11 @@ impl App {
             self.pool.replace(files);
             self.fill();
         }
-        let loaded = self.library.poll(ctx, dt, self.wall.paused);
+        let only = self
+            .spot
+            .filter(|_| self.displays.mirror.is_none() && self.recording.is_none())
+            .and_then(|i| self.wall.tiles.get(i)?.file.as_deref());
+        let loaded = self.library.poll(ctx, dt, self.wall.paused, only);
         if self
             .wall
             .tiles

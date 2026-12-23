@@ -1,4 +1,4 @@
-//! Local diagnostics. No counters are open when the overlay is hidden.
+//! Share a single set of Windows counters between the overlay and playback.
 use crate::media::Player;
 use eframe::egui::{self, Color32, RichText};
 use std::{
@@ -9,6 +9,7 @@ use std::{
 #[derive(Default)]
 pub struct Overlay {
     pub visible: bool,
+    pub quality: crate::adaptive::Quality,
     last: Option<Instant>,
     paints: u64,
     totals: HashMap<usize, (u64, Option<u32>)>,
@@ -21,7 +22,16 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn show(&mut self, ctx: &egui::Context, players: &HashMap<usize, Player>, hz: f64) {
-        if !self.visible {
+        let adapt = players
+            .values()
+            .filter(|p| p.native() && !p.suspended)
+            .take(2)
+            .count()
+            == 2;
+        if !adapt {
+            self.quality = Default::default();
+        }
+        if !self.visible && !adapt {
             if self.last.is_some() {
                 *self = Self::default();
             }
@@ -36,7 +46,7 @@ impl Overlay {
             let mut reporting = 0;
             let mut count = 0;
             self.totals.retain(|i, _| players.contains_key(i));
-            for (&i, p) in players {
+            for (&i, p) in players.iter().filter(|_| self.visible) {
                 let current = (p.frames(), p.drops());
                 if let Some((before, prior)) = self.totals.insert(i, current)
                     && !p.suspended
@@ -76,6 +86,21 @@ impl Overlay {
                 .get_or_insert_with(win::Sampler::start)
                 .sample(players);
         }
+        #[cfg(windows)]
+        if let Some((text, load)) = self
+            .sampler
+            .as_ref()
+            .and_then(|s| s.latest.try_iter().last())
+        {
+            self.system_text = text;
+            if adapt {
+                self.quality.sample(load);
+            }
+        }
+        if !self.visible {
+            self.totals.clear();
+            return;
+        }
         ctx.request_repaint_after(
             Duration::from_secs(1).saturating_sub(self.last.unwrap().elapsed()),
         );
@@ -91,16 +116,10 @@ impl Overlay {
                 soft += 1;
             }
         }
-        #[cfg(windows)]
-        let system = self
-            .sampler
-            .as_ref()
-            .and_then(|s| s.latest.try_iter().last());
-        #[cfg(not(windows))]
-        let system: Option<String> = None;
-        if let Some(text) = system {
-            self.system_text = text;
-        }
+        let limited = players
+            .values()
+            .filter(|p| p.limited() && !p.suspended)
+            .count();
         egui::Area::new(egui::Id::new("performance"))
             .anchor(egui::Align2::LEFT_TOP, [14., 14.])
             .order(egui::Order::Foreground)
@@ -132,6 +151,13 @@ impl Overlay {
                             for (label, value) in [
                                 ("FPS", self.rates.clone()),
                                 ("Decoders", format!("{native} D3D11   {soft} FFmpeg")),
+                                (
+                                    "Grid scale",
+                                    format!(
+                                        "{}%   {limited} at 15 fps max",
+                                        self.quality.percent()
+                                    ),
+                                ),
                                 ("Suspended", hidden.to_string()),
                                 ("Drops / sample", self.drops.clone()),
                             ] {
@@ -157,7 +183,7 @@ mod win {
 
     pub struct Sampler {
         ids: Sender<Vec<u32>>,
-        pub latest: Receiver<String>,
+        pub latest: Receiver<(String, Option<f64>)>,
     }
     impl Sampler {
         pub fn sample(&self, players: &HashMap<usize, Player>) {
@@ -197,11 +223,12 @@ mod win {
                     };
                     previous = times;
                     last = Instant::now();
-                    let gpu = query
-                        .as_ref()
-                        .and_then(|q| q.read(&ids))
-                        .map_or("—".into(), |x| format!("{x:.0}%"));
-                    let _ = tx.try_send(format!("CPU {cpu}   GPU {gpu}   {} MiB", bytes / 1048576));
+                    let load = query.as_ref().and_then(|q| q.read(&ids));
+                    let gpu = load.map_or("—".into(), |x| format!("{x:.0}%"));
+                    let _ = tx.try_send((
+                        format!("CPU {cpu}   GPU {gpu}   {} MiB", bytes / 1048576),
+                        load,
+                    ));
                 }
             });
             Self { ids, latest }

@@ -1768,6 +1768,7 @@ dependencies = [
  "dirs",
  "eframe",
  "fs2",
+ "gif",
  "image",
  "notify",
  "rand",

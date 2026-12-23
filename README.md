@@ -44,6 +44,12 @@ On Windows, the app uses the graphics processor for compatible videos when the d
 
 The app sizes video frames for each tile. It accounts for zoom, display scaling and larger mirrored or recorded output. Some codecs still decode the full source frame before scaling it. After you resize a tile, the app waits briefly for the new size to settle.
 
+### Playback on large grids
+
+The app reserves Windows video players for up to 25 tiles per window. It also limits the combined source size to the equivalent of sixteen 1080p videos. This allows four 4K videos. Additional videos use FFmpeg at up to 15 frames per second. Their longest edge normally stays at or below 480 pixels. These tiles can use more CPU. When a slot opens, the app can return a video to Windows playback.
+
+If the graphics processor stays busy, the app reduces the size of the Windows video frames in steps. It restores detail after the load falls. Spotlight, zoomed tiles and recording keep their requested dimensions. Press F3 to check the scale and the number of rate-limited videos.
+
 ### Read the performance overlay
 
 The overlay appears only in the control window. It updates about once a second. Close it with **F3** to stop collecting system counters.
@@ -51,6 +57,7 @@ The overlay appears only in the control window. It updates about once a second. 
 - **CPU** gives the percentage of total processor capacity used by this window and its video helpers. **GPU** shows their busiest graphics engine. The memory reading is private memory in mebibytes (MiB).
 - **Hz** is the display refresh target. **FPS** shows interface updates per second and average video frames transferred per second. Paused tiles can lower the average. Suspended tiles do not count.
 - **D3D11** counts Windows playback sessions that use Direct3D 11 textures. **FFmpeg** counts software players. **Suspended** counts players that Spotlight has paused.
+- **Grid scale** gives the target size of each eligible video frame as a percentage of its usual width and height. The count beside it shows how many videos have a 15 FPS limit.
 - **Drops / sample** counts dropped frames reported by Windows during the latest interval. A dash means no reading is available. The counters cannot verify that the monitor displayed every transferred frame.
 
 ### Playback controls

@@ -131,10 +131,21 @@ fn scaled(info: Info, limit: u32) -> (u32, u32) {
         (info.height as f32 * scale).round().max(1.) as u32,
     )
 }
-fn decoder(p: &Path, w: u32, h: u32, at: f32, still: bool, repeat: bool) -> io::Result<Child> {
+fn decoder(
+    p: &Path,
+    w: u32,
+    h: u32,
+    at: f32,
+    still: bool,
+    repeat: bool,
+    limited: bool,
+) -> io::Result<Child> {
     let mut c = tool("ffmpeg");
     if repeat {
         c.args(["-stream_loop", "-1"]);
+    }
+    if limited {
+        c.args(["-skip_frame", "noref"]);
     }
     c.args([
         "-nostdin",
@@ -150,12 +161,19 @@ fn decoder(p: &Path, w: u32, h: u32, at: f32, still: bool, repeat: bool) -> io::
     if still {
         c.args(["-frames:v", "1"]);
     }
+    let filter = if limited {
+        format!("fps=15,scale={w}:{h}:flags=fast_bilinear")
+    } else {
+        format!("scale={w}:{h},fps=30")
+    };
     c.args([
         "-an",
+        "-threads:v",
+        "1",
         "-filter_threads",
         "1",
         "-vf",
-        &format!("scale={w}:{h},fps=30"),
+        &filter,
         "-pix_fmt",
         "rgba",
         "-f",
@@ -175,7 +193,11 @@ fn picture(p: &Path, info: Info, limit: u32) -> Option<RgbaImage> {
             img.into_rgba8()
         });
     }
-    RgbaImage::from_raw(w, h, timed(decoder(p, w, h, 0., true, false).ok()?).ok()?)
+    RgbaImage::from_raw(
+        w,
+        h,
+        timed(decoder(p, w, h, 0., true, false, false).ok()?).ok()?,
+    )
 }
 pub struct Picture {
     pub pixels: RgbaImage,
@@ -203,10 +225,14 @@ impl Picture {
         if let Some(pixels) = animation.advance(elapsed) {
             self.advances += 1;
             let size = [pixels.width() as usize, pixels.height() as usize];
-            self.texture.set(
-                ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()),
-                TextureOptions::LINEAR,
-            );
+            // Native GIF pixels are opaque or transparent black. Resampling
+            // may produce intermediate alpha and still needs premultiplication.
+            let img = if animation.resampled {
+                ColorImage::from_rgba_unmultiplied(size, pixels.as_raw())
+            } else {
+                ColorImage::from_rgba_premultiplied(size, pixels.as_raw())
+            };
+            self.texture.set(img, TextureOptions::LINEAR);
             self.pixels = pixels;
         }
         let delay = animation.wake_after();
@@ -215,6 +241,14 @@ impl Picture {
         } else {
             ctx.request_repaint_after(delay);
         }
+    }
+    fn replace(&mut self, pixels: RgbaImage) {
+        let size = [pixels.width() as usize, pixels.height() as usize];
+        self.texture.set(
+            ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()),
+            TextureOptions::LINEAR,
+        );
+        self.pixels = pixels;
     }
 }
 
@@ -319,10 +353,12 @@ impl Library {
             }
         }
     }
-    pub fn poll(&mut self, ctx: &Context, dt: f32, paused: bool) -> bool {
+    pub fn poll(&mut self, ctx: &Context, dt: f32, paused: bool, only: Option<&Path>) -> bool {
         if !paused {
-            for picture in self.pictures.values_mut() {
-                picture.advance(ctx, Duration::from_secs_f32(dt));
+            for ((path, _), picture) in &mut self.pictures {
+                if only.is_none_or(|p| p == path) {
+                    picture.advance(ctx, Duration::from_secs_f32(dt));
+                }
             }
         }
         let mut changed = false;
@@ -335,7 +371,10 @@ impl Library {
                 let mut picture = Picture::upload(ctx, img);
                 // New pictures missed the advance pass above. Schedule the
                 // first GIF deadline before the idle grid goes to sleep.
-                if !paused && let Some(stream) = &animation {
+                if !paused
+                    && only.is_none_or(|path| path == p)
+                    && let Some(stream) = &animation
+                {
                     ctx.request_repaint_after(stream.wake_after());
                 }
                 picture.animation = animation;
@@ -350,6 +389,36 @@ impl Library {
 }
 
 struct Process(Child);
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "Requires bundled FFmpeg and MULTI_DISPLAY_TEST_MP4"]
+fn limited_video_advances_at_half_cadence_and_pauses() {
+    let path = PathBuf::from(std::env::var_os("MULTI_DISPLAY_TEST_MP4").unwrap());
+    let mut player = Player::software(&path, probe(&path).unwrap(), 320, 1., true).unwrap();
+    assert!(player.limited());
+    assert_eq!(player.dimensions(), (320, 180));
+    let mut playback = Playback {
+        time: 1.,
+        muted: true,
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while player.frames() < 4 {
+        assert!(Instant::now() < deadline);
+        player.update(&ctx, &mut playback, false, 1. / 60.).unwrap();
+        thread::sleep(Duration::from_millis(16));
+    }
+    assert!((player.position - 1.2).abs() < 0.001);
+    let current = playback.time;
+    for _ in 0..5 {
+        player.update(&ctx, &mut playback, true, 0.1).unwrap();
+    }
+    assert_eq!(playback.time, current);
+    assert!(player.view().is_some());
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -387,6 +456,7 @@ impl<'a> View<'a> {
 }
 
 struct Software {
+    limited: bool,
     _video: Process,
     rx: Receiver<RgbaImage>,
     audio: Option<Process>,
@@ -410,6 +480,9 @@ pub struct Player {
     pub loops: u64,
 }
 impl Player {
+    pub fn limited(&self) -> bool {
+        matches!(&self.backend, Backend::Software(s) if s.limited)
+    }
     #[cfg(windows)]
     pub fn gpu(&mut self) -> Option<&mut crate::gpu::Video> {
         match &mut self.backend {
@@ -477,7 +550,12 @@ impl Player {
                     video.resize(frame, size).map_err(io::Error::other)?;
                 }
             }
-            Backend::Software(_) => *self = Self::open(&self.path, info, limit, self.position)?,
+            Backend::Software(s) => {
+                let mut next = Self::software(&self.path, info, limit, self.position, s.limited)?;
+                next.software_frames = self.software_frames;
+                next.loops = self.loops;
+                *self = next;
+            }
         }
         self.size = size;
         self.resizing = None;
@@ -529,8 +607,17 @@ impl Player {
         })
     }
     pub fn open(path: &Path, info: Info, limit: u32, at: f32) -> io::Result<Self> {
+        Self::software(path, info, limit, at, false)
+    }
+    pub fn software(
+        path: &Path,
+        info: Info,
+        limit: u32,
+        at: f32,
+        limited: bool,
+    ) -> io::Result<Self> {
         let (w, h) = scaled(info, limit);
-        let mut child = decoder(path, w, h, at, false, info.duration > 0.)?;
+        let mut child = decoder(path, w, h, at, false, info.duration > 0., limited)?;
         let mut stream = child.stdout.take().unwrap();
         let (tx, rx) = bounded(2);
         thread::spawn(move || {
@@ -544,6 +631,7 @@ impl Player {
         Ok(Self {
             path: path.to_owned(),
             backend: Backend::Software(Software {
+                limited,
                 _video: Process(child),
                 rx,
                 frame: None,
@@ -604,16 +692,17 @@ impl Player {
                 return Ok(());
             }
         };
-        if s.frame.is_none() || self.position + 1. / 30. <= p.time {
+        let step = if s.limited { 1. / 15. } else { 1. / 30. };
+        if s.frame.is_none() || self.position + step <= p.time {
             let mut latest = None;
             loop {
                 match s.rx.try_recv() {
                     Ok(img) => {
                         if latest.is_some() || s.frame.is_some() {
-                            self.position += 1. / 30.
+                            self.position += step
                         }
                         latest = Some(img);
-                        if self.position + 1. / 30. > p.time {
+                        if self.position + step > p.time {
                             break;
                         }
                     }
@@ -626,7 +715,11 @@ impl Player {
             }
             if let Some(img) = latest {
                 self.software_frames += 1;
-                s.frame = Some(Picture::upload(ctx, img))
+                if let Some(frame) = &mut s.frame {
+                    frame.replace(img);
+                } else {
+                    s.frame = Some(Picture::upload(ctx, img));
+                }
             }
         }
         if paused || p.muted || p.paused || s.rate != p.speed {
