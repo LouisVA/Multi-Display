@@ -331,8 +331,16 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
     }
 }
 
+// The final texture can outlive the decoder during a crossfade.
+struct Engine(IMFMediaEngine);
+impl std::ops::Deref for Engine {
+    type Target = IMFMediaEngine;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 pub struct Video {
-    engine: IMFMediaEngine,
+    engine: Engine,
     surface: Surface,
     failed: Arc<AtomicBool>,
     seek: Option<f64>,
@@ -364,7 +372,7 @@ impl Video {
             )?;
             let engine = device.factory.CreateInstance(0, &attrs)?;
             let video = Self {
-                engine,
+                engine: Engine(engine),
                 surface,
                 failed,
                 seek: (at > 0.).then_some(at as f64),
@@ -381,6 +389,9 @@ impl Video {
     }
     pub fn surface(&self) -> Option<&Surface> {
         self.surface.locked.then_some(&self.surface)
+    }
+    pub fn into_surface(self) -> Option<Surface> {
+        self.surface.locked.then_some(self.surface)
     }
     pub fn resize(&mut self, frame: &mut eframe::Frame, size: (u32, u32)) -> Result<()> {
         if size != self.surface.size {
@@ -490,10 +501,10 @@ impl Video {
         }
     }
 }
-impl Drop for Video {
+impl Drop for Engine {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.engine.Shutdown();
+            let _ = self.0.Shutdown();
         }
     }
 }

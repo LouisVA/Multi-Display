@@ -57,46 +57,43 @@ impl App {
             let rect = if spotlight {
                 screen
             } else {
-                frame(t.area, screen, self.wall.settings.gap)
-            };
-            let rect = if let Some((start, areas)) = &self.transition
-                && !spotlight
-                && i < areas.len()
-            {
-                let prev = frame(areas[i], screen, self.wall.settings.gap);
-                let alpha = 1. - (1. - (start.elapsed().as_secs_f32() / 0.45).min(1.)).powi(3);
-                Rect::from_min_max(
-                    prev.min.lerp(rect.min, alpha),
-                    prev.max.lerp(rect.max, alpha),
-                )
-            } else {
-                rect
+                frame(self.display_area(i), screen, self.wall.settings.gap)
             };
             if !rect.is_positive() {
                 continue;
             }
             let p = painter.with_clip_rect(rect);
-            if let Some(pic) = self.picture(i) {
-                let c = if spotlight {
-                    Crop {
-                        fit: Some(true),
-                        ..Default::default()
-                    }
-                } else {
-                    t.crop.clone()
+            let layers = self.layers(i);
+            if layers[0].is_some() {
+                p.rect_filled(rect, 0., Color32::BLACK);
+            }
+            if layers.iter().any(Option::is_some) {
+                let fit = Crop {
+                    fit: Some(true),
+                    ..Default::default()
                 };
-                let [x, y, w, h] = c.bounds(
-                    rect.width(),
-                    rect.height(),
-                    pic.aspect(),
-                    self.wall.settings.fit,
-                );
-                p.image(
-                    pic.id(),
-                    Rect::from_min_size(rect.min + vec2(x, y), vec2(w, h)),
-                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                    Color32::WHITE,
-                );
+                for layer in layers.into_iter().flatten().filter(|l| l.weight > 0) {
+                    let pic = layer.view;
+                    let c = if spotlight { &fit } else { layer.crop };
+                    let [x, y, w, h] = c.bounds(
+                        rect.width(),
+                        rect.height(),
+                        pic.aspect(),
+                        self.wall.settings.fit,
+                    );
+                    p.image(
+                        pic.id(),
+                        Rect::from_min_size(rect.min + vec2(x, y), vec2(w, h)),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        // Sum the weighted textures on black. This also fades
+                        // transparent GIF pixels and the bars around fitted media.
+                        if layer.weight == 255 {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_additive_luminance(layer.weight)
+                        },
+                    );
+                }
             } else if !output {
                 p.rect_filled(rect, 0., Color32::from_rgb(21, 24, 31));
                 let label = match &t.file {
