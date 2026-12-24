@@ -116,18 +116,41 @@ impl Drop for Foundation {
     }
 }
 
+// A GL name that has already been unregistered can crash the Windows
+// graphics driver on the next transfer. Reuse the full registration only.
+struct CachedSurface {
+    texture: ID3D11Texture2D,
+    object: Handle,
+    name: Name,
+    size: (u32, u32),
+}
+impl CachedSurface {
+    fn bytes(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1) * 4
+    }
+}
 struct Device {
     interop: Interop,
     d3d: ID3D11Device,
     manager: IMFDXGIDeviceManager,
     factory: IMFMediaEngineClassFactory,
     gl: Arc<glow::Context>,
-    // eframe owns registered GL names until exit. Reuse them across tile
-    // changes, keeping the count bounded by the peak number of players.
-    available: RefCell<Vec<Name>>,
+    available: RefCell<Vec<CachedSurface>>,
     _foundation: Foundation,
 }
 impl Device {
+    fn recycle(&self, surface: CachedSurface) {
+        let mut idle = self.available.borrow_mut();
+        idle.push(surface);
+        while idle.len() > 25
+            || idle.iter().map(CachedSurface::bytes).sum::<u64>() > 64 * 1024 * 1024
+        {
+            let oldest = idle.remove(0);
+            unsafe {
+                (self.interop.unregister)(self.interop.handle, oldest.object);
+            }
+        }
+    }
     fn new(frame: &eframe::Frame) -> Result<Rc<Self>> {
         let gl = frame.gl().ok_or(E_FAIL)?.clone();
         let foundation = Foundation::start()?;
@@ -169,6 +192,16 @@ impl Device {
     }
 }
 
+impl Drop for Device {
+    fn drop(&mut self) {
+        for surface in self.available.get_mut().drain(..) {
+            unsafe {
+                (self.interop.unregister)(self.interop.handle, surface.object);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Runtime(OnceCell<Result<Rc<Device>>>);
 impl Runtime {
@@ -201,6 +234,22 @@ pub struct Surface {
 }
 impl Surface {
     fn new(device: Rc<Device>, frame: &mut eframe::Frame, size: (u32, u32)) -> Result<Self> {
+        let reuse = {
+            let mut idle = device.available.borrow_mut();
+            idle.iter()
+                .rposition(|s| s.size == size)
+                .map(|pos| idle.remove(pos))
+        };
+        if let Some(saved) = reuse {
+            return Ok(Self {
+                device,
+                texture: saved.texture,
+                object: saved.object,
+                name: saved.name,
+                size,
+                locked: false,
+            });
+        }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: size.0,
             Height: size.1,
@@ -220,26 +269,21 @@ impl Surface {
                 .d3d
                 .CreateTexture2D(&desc, None, Some(&mut texture))?;
             let texture = texture.ok_or(E_FAIL)?;
-            let name = match device.available.borrow_mut().pop() {
-                Some(name) => name,
-                None => {
-                    let tex = device.gl.create_texture().map_err(|_| E_FAIL)?;
-                    (tex, frame.register_native_glow_texture(tex))
-                }
-            };
+            let tex = device.gl.create_texture().map_err(|_| E_FAIL)?;
             let api = &device.interop;
             // WGL_ACCESS_READ_ONLY_NV = 0. Only D3D writes the pixels.
             let object = (api.register)(
                 api.handle,
                 texture.as_raw(),
-                name.0.0.get(),
+                tex.0.get(),
                 glow::TEXTURE_2D,
                 0,
             );
             if object.is_null() {
-                device.available.borrow_mut().push(name);
+                device.gl.delete_texture(tex);
                 return Err(E_FAIL.into());
             }
+            let name = (tex, frame.register_native_glow_texture(tex));
             Ok(Self {
                 device,
                 texture,
@@ -312,10 +356,18 @@ impl Surface {
 }
 impl Drop for Surface {
     fn drop(&mut self) {
-        let _ = self.access(false);
-        let api = &self.device.interop;
-        if unsafe { (api.unregister)(api.handle, self.object) } != 0 {
-            self.device.available.borrow_mut().push(self.name);
+        if self.access(false).is_ok() {
+            self.device.recycle(CachedSurface {
+                texture: self.texture.clone(),
+                object: self.object,
+                name: self.name,
+                size: self.size,
+            });
+        } else {
+            let api = &self.device.interop;
+            unsafe {
+                (api.unregister)(api.handle, self.object);
+            }
         }
     }
 }

@@ -163,6 +163,24 @@ impl eframe::App for Check {
                             && (122..=133).contains(&pixel.g())
                             && (122..=133).contains(&pixel.b())
                     );
+                    // Reopening a video after the fade releases its last
+                    // frame exercises reuse of the graphics registration.
+                    self.app.wall.paused = false;
+                    self.app
+                        .pool
+                        .replace(vec![self.app.wall.tiles[0].file.clone().unwrap()]);
+                    self.app.wall.tiles[1].elapsed = 0.999;
+                    self.phase = 11;
+                }
+            }
+            11 => {
+                if let Some(resumed) = self.app.players.get(&1)
+                    && resumed.frames() >= 5
+                    && self.app.fades.is_empty()
+                {
+                    assert!(resumed.native());
+                    assert!(resumed.position > 0.);
+                    println!("Windows playback resumed after the crossfade");
                     self.done.set(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
