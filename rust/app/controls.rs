@@ -55,6 +55,7 @@ impl App {
                 if self.wall.folders.len() < 16 && !self.wall.folders.contains(&p) {
                     self.edit();
                     self.wall.folders.push(p);
+                    self.pool.credit.fill(0);
                     self.scan()
                 }
             } else if self.leave() {
@@ -301,19 +302,60 @@ impl App {
             ui.spinner();
         }
         section(ui, "Source folders");
+        let multiple = self.wall.folders.len() > 1;
+        if multiple {
+            ui.checkbox(&mut self.wall.settings.mix_folders, "Mix folders by weight");
+        }
+        let mix = multiple && self.wall.settings.mix_folders;
+        if mix {
+            ui.weak("A weight of 2 gives a folder twice as many turns as 1 when both have a suitable file.");
+            if !self.wall.loose.is_empty() {
+                ui.weak("Dropped files outside these folders share a weight of 1.");
+            }
+        }
+        let mut remove = None;
         for (i, p) in self.wall.folders.clone().iter().enumerate() {
-            ui.horizontal_wrapped(|ui| {
-                if i > 0 && ui.small_button("Remove").clicked() {
-                    self.wall.folders.remove(i);
-                    for t in &mut self.wall.tiles {
-                        if t.rules.source.as_ref() == Some(p) {
-                            t.rules.source = None
-                        }
+            ui.horizontal(|ui| {
+                if mix {
+                    let weights = &mut self.wall.settings.folder_weights;
+                    let mut weight = weights.get(i).copied().unwrap_or(1);
+                    if ui
+                        .add(DragValue::new(&mut weight).range(1..=10).prefix("× "))
+                        .on_hover_text("Folder weight (1–10)")
+                        .changed()
+                    {
+                        weights.resize(self.wall.folders.len(), 1);
+                        weights[i] = weight;
                     }
-                    self.scan()
                 }
-                ui.label(p.display().to_string());
+                if i > 0 && ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.add(Label::new(p.display().to_string()).truncate())
+                    .on_hover_text(p.display().to_string());
             });
+        }
+        if let Some(i) = remove {
+            let p = self.wall.folders.remove(i);
+            if self.wall.settings.folder_weights.len() > i {
+                self.wall.settings.folder_weights.remove(i);
+            }
+            for t in &mut self.wall.tiles {
+                if t.rules.source.as_ref() == Some(&p) {
+                    t.rules.source = None;
+                }
+            }
+            self.scan();
+        }
+        if before.settings.mix_folders != self.wall.settings.mix_folders
+            || before.settings.folder_weights != self.wall.settings.folder_weights
+            || remove.is_some()
+        {
+            self.pool.credit.fill(0);
+            self.upcoming = None;
+        }
+        if mix && self.loading.is_none() && action(ui, "Shuffle unlocked tiles now") {
+            self.shuffle();
         }
         if ui
             .add_enabled(self.wall.folders.len() < 16, Button::new("Add folder"))
@@ -339,6 +381,14 @@ impl App {
         let before = self.wall.clone();
         let s = &mut self.wall.settings;
         section(ui, "Playback mode");
+        if ui
+            .checkbox(&mut s.smart_shuffle, "Smart shuffle")
+            .on_hover_text("Show unseen files first. Then prefer the least recently shown files.")
+            .changed()
+        {
+            self.upcoming = None;
+            self.pool.seen.clear();
+        }
         ui.checkbox(&mut s.preload, "Preload upcoming tiles");
         ui.checkbox(&mut s.proxies, "Cache smaller videos for large grids")
             .on_hover_text("Create silent playback copies for demanding tiles. The cache uses up to 1 GiB in local app data. Audio still comes from the original.");
@@ -540,11 +590,12 @@ impl App {
                         choice(
                             ui,
                             &mut self.tab,
-                            &[Panel::Layout, Panel::Playback, Panel::Saved],
+                            &[Panel::Layout, Panel::Playback, Panel::History, Panel::Saved],
                         );
                         match self.tab {
                             Panel::Layout => self.layout_settings(ui),
                             Panel::Playback => self.playback_settings(ui, ctx),
+                            Panel::History => self.display_history(ui),
                             Panel::Saved => self.saved(ui),
                         }
                     });
@@ -566,7 +617,7 @@ impl App {
         }
         if self.guide {
             Window::new("Gestures and shortcuts").open(&mut self.guide).show(ctx,|ui|{
-    ui.label("Right-click to lock a tile. Double-click for spotlight.\nUse the wheel to zoom. Drag to pan or resize an edge.\nShift-drag to swap tiles. Ctrl-click adjoining tiles to merge.\nUse Shift-scroll or the arrow keys to browse.\nTab selects a tile. M opens its menu. Enter toggles its lock.\nCtrl+Z undoes an edit. Ctrl+Y restores it.\nS opens settings. Space pauses. F toggles fullscreen.\nEsc cancels a selection or closes the panel.");
+    ui.label("Right-click to lock a tile. Double-click for spotlight.\nUse the wheel to zoom. Drag to pan or resize an edge.\nShift-drag to swap tiles. Ctrl-click adjoining tiles to merge.\nUse Shift-scroll or the arrow keys to browse.\nTab selects a tile. M opens its menu. Enter toggles its lock.\nH opens display history for the selected tile.\nCtrl+Z undoes an edit. Ctrl+Y restores it.\nS opens settings. Space pauses. F toggles fullscreen.\nEsc cancels a selection or closes the panel.");
    });
         }
         if !self.message.is_empty()

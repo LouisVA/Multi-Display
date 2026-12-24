@@ -52,6 +52,11 @@ pub fn validate(w: &Wall) -> io::Result<()> {
             && t.children.iter().all(valid_tile)
     }
     if w.folders.len() > 16
+        || w.settings.folder_weights.len() > w.folders.len()
+        || w.settings
+            .folder_weights
+            .iter()
+            .any(|n| !(1..=10).contains(n))
         || !w.folders.iter().chain(&w.loose).all(|p| p.is_absolute())
         || !(1..=48).contains(&w.tiles.len())
         || !w.tiles.iter().all(valid_tile)

@@ -290,6 +290,12 @@ impl App {
             self.menu = Some(i);
             self.settings = false
         }
+        if key(Key::H) {
+            self.settings = !(self.settings && self.tab == Panel::History);
+            self.tab = Panel::History;
+            self.recent.target = i;
+            self.menu = None;
+        }
         if key(Key::ArrowLeft) || key(Key::ArrowRight) {
             self.browse(i, key(Key::ArrowLeft))
         }
@@ -337,6 +343,7 @@ impl App {
         if self.spot.is_some_and(|i| i >= self.wall.tiles.len()) {
             self.spot = None
         }
+        self.track_displayed();
         self.draw(ctx, false);
         let files: Vec<_> = ctx.input(|i| {
             i.raw
