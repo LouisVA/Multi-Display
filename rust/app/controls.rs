@@ -339,6 +339,12 @@ impl App {
         let before = self.wall.clone();
         let s = &mut self.wall.settings;
         section(ui, "Playback mode");
+        ui.checkbox(&mut s.preload, "Preload upcoming tiles");
+        ui.checkbox(&mut s.proxies, "Cache smaller videos for large grids")
+            .on_hover_text("Create silent playback copies for demanding tiles. The cache uses up to 1 GiB in local app data. Audio still comes from the original.");
+        if s.proxies {
+            ui.weak(self.proxies.status());
+        }
         let dynamic = choice(
             ui,
             &mut s.play,

@@ -50,13 +50,25 @@ The app reserves Windows video players for up to 25 tiles per window. It also li
 
 If the graphics processor stays busy, the app reduces the size of the Windows video frames in steps. It restores detail after the load falls. Spotlight, zoomed tiles and recording keep their requested dimensions. Press F3 to check the scale and the number of rate-limited videos.
 
+### Preload the next tile and cache smaller videos
+
+Both options are on by default in **Settings → Playback**. You can turn them off separately.
+
+- **Preload upcoming tiles** prepares one file up to two seconds before the next tile changes. It loads a photo, the first GIF frame or a video preview. If you use random video starts, it only reads the video details. Preloading does not add a file to the tile history.
+- **Cache smaller videos for large grids** creates a smaller video copy, called a proxy. The app uses it for a rate-limited tile if the source is larger than 1,280 pixels on its longest edge. The first conversion uses extra CPU. The app continues to play the original while it creates the copy. Spotlight, zoom and recording use the original. Audio always comes from the original.
+
+The app creates one copy at a time. It skips videos longer than 30 minutes. The cache holds up to 1 GiB of silent video copies. They stay on this PC when you close the app or turn off the setting. To remove them, close all Multi-Display windows and delete the `proxies` folder in `%LOCALAPPDATA%\Multi-Display-Rust`. This leaves your source files and saved grids intact.
+
+If an FFmpeg reader stops unexpectedly, the app keeps the last frame on screen and tries to resume from the original file. After two restarts in quick succession, it reports the error if playback fails again.
+
 ### Read the performance overlay
 
-The overlay appears only in the control window. It updates about once a second. Close it with **F3** to stop collecting system counters.
+The overlay appears only in the control window. It updates about once a second. Use **F3** to hide it. Automatic scaling can still use the counters when two or more Windows players are active.
 
 - **CPU** gives the percentage of total processor capacity used by this window and its video helpers. **GPU** shows their busiest graphics engine. The memory reading is private memory in mebibytes (MiB).
 - **Hz** is the display refresh target. **FPS** shows interface updates per second and average video frames transferred per second. Paused tiles can lower the average. Suspended tiles do not count.
 - **D3D11** counts Windows playback sessions that use Direct3D 11 textures. **FFmpeg** counts software players. **Suspended** counts players that Spotlight has paused.
+- **Video copies** counts tiles that play a proxy. **Creating…** means the app is converting a video. The CPU and memory readings include that encoder.
 - **Grid scale** gives the target size of each eligible video frame as a percentage of its usual width and height. The count beside it shows how many videos have a 15 FPS limit.
 - **Drops / sample** counts dropped frames reported by Windows during the latest interval. A dash means no reading is available. The counters cannot verify that the monitor displayed every transferred frame.
 

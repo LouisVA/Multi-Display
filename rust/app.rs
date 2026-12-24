@@ -1,7 +1,7 @@
 use crate::{
     display::Displays,
     layout::{self, Mode},
-    media::{Library, Player, View},
+    media::{Library, POSTER, Player, View},
     output::Recording,
     store::{self, Preset, Store},
     wall::*,
@@ -31,6 +31,8 @@ pub struct App {
     pub pool: Pool,
     pub library: Library,
     pub players: HashMap<usize, Player>,
+    proxies: crate::proxy::Cache,
+    upcoming: Option<(usize, Option<PathBuf>)>,
     performance: crate::performance::Overlay,
     #[cfg(windows)]
     gpu: crate::gpu::Runtime,
@@ -88,6 +90,8 @@ impl App {
             },
             library: Library::new(&root.join("dimensions.json")),
             players: HashMap::new(),
+            proxies: crate::proxy::Cache::new(root.join("proxies")),
+            upcoming: None,
             performance: Default::default(),
             #[cfg(windows)]
             gpu: Default::default(),
@@ -175,6 +179,7 @@ impl App {
         ))
     }
     pub fn scan(&mut self) {
+        self.upcoming = None;
         self.loading = Some(store::scan_async(&self.wall));
         self.changed = None;
         self.watching = None;
@@ -194,6 +199,7 @@ impl App {
         self.reset();
     }
     pub fn reset(&mut self) {
+        self.proxies.poll(&HashSet::new());
         self.cancel_selection();
         self.history = History::default();
         self.job = None;
@@ -253,6 +259,7 @@ impl App {
         store::write(&self.store.0.join("session.json"), &self.wall)
     }
     pub fn next(&mut self, i: usize) {
+        self.upcoming = None;
         let r = self.wall.tiles[i].area;
         let aspect = r.width() * self.viewport[0] / (r.height() * self.viewport[1]);
         self.pool.next(
@@ -337,7 +344,16 @@ impl App {
     pub fn picture(&self, i: usize) -> Option<View<'_>> {
         let p = self.wall.tiles[i].file.as_ref()?;
         if kind(p) == Some(Kind::Video) {
-            self.players.get(&i).filter(|v| v.path == *p)?.view()
+            self.players
+                .get(&i)
+                .filter(|v| v.path == *p)
+                .and_then(Player::view)
+                .or_else(|| {
+                    self.library
+                        .pictures
+                        .get(&(p.clone(), POSTER))
+                        .map(View::Image)
+                })
         } else {
             self.library
                 .pictures
@@ -383,6 +399,18 @@ impl App {
                     .is_some_and(|meta| budget.reserve(meta.width, meta.height))
         });
         let mut keep = HashSet::new();
+        let mut wanted = HashSet::new();
+        let mut due = None;
+        let mut soonest = 2.;
+        let mut consider = |i, remaining: f32| {
+            if s.preload
+                && remaining > 0.
+                && (remaining < soonest || due.is_none() && remaining == soonest)
+            {
+                soonest = remaining;
+                due = Some(i);
+            }
+        };
         for (i, t) in self.wall.tiles.iter_mut().enumerate() {
             let Some(p) = &t.file else { continue };
             let video = kind(p) == Some(Kind::Video);
@@ -480,18 +508,31 @@ impl App {
                 }
                 let player = self.players.get_mut(&i).unwrap();
                 player.suspend(false);
+                let copy = if s.proxies
+                    && player.limited()
+                    && !protected
+                    && meta.width.max(meta.height) > 1280
+                    && (!self.wall.paused && !v.paused || player.using_copy())
+                {
+                    wanted.insert(p.clone());
+                    self.proxies.request(p, meta)
+                } else {
+                    None
+                };
+                let using_copy = player.using_copy() || copy.is_some();
                 if let Err(error) = player
                     .resize(meta, limit, frame.as_deref_mut())
+                    .and_then(|_| player.switch_source(copy.as_deref(), meta))
                     .and_then(|_| player.update(ctx, v, self.wall.paused, dt.min(0.15)))
                 {
-                    eprintln!("Switching to FFmpeg: {error}");
-                    match Player::open(p, meta, limit, v.time) {
-                        Ok(software) => *player = software,
-                        Err(e) => {
-                            self.message = format!("Cannot start FFmpeg. {e}");
-                            self.library.failed.insert(p.clone());
-                            self.players.remove(&i);
-                        }
+                    eprintln!("Video playback interrupted: {error}");
+                    if using_copy {
+                        self.proxies.reject(p, meta);
+                    }
+                    if let Err(e) = player.recover(meta, limit, v.time) {
+                        self.message = format!("Cannot play video. {e}");
+                        self.library.failed.insert(p.clone());
+                        self.players.remove(&i);
                     }
                     continue;
                 }
@@ -507,6 +548,9 @@ impl App {
                     continue;
                 }
                 let section = v.end > v.start;
+                if !fixed && !section && !s.video_loop && interval == 0 {
+                    consider(i, (meta.duration - v.time) / v.speed);
+                }
                 let full_end = meta.duration > 0. && v.time >= meta.duration;
                 if player.ended || full_end || (section && v.time >= v.end) {
                     if !fixed && !section && !s.video_loop && interval == 0 {
@@ -526,37 +570,77 @@ impl App {
             }
             if !fixed {
                 t.elapsed += dt;
-                if t.elapsed
-                    >= if interval == 0 {
-                        s.seconds
-                    } else {
-                        interval as f32
-                    }
-                {
+                let total = if interval == 0 {
+                    s.seconds
+                } else {
+                    interval as f32
+                };
+                consider(i, total - t.elapsed);
+                if t.elapsed >= total {
                     rotate.push(i)
                 }
             }
         }
         #[cfg(windows)]
         crate::gpu::present(self.players.values_mut().filter_map(Player::gpu));
+        self.proxies.poll(&wanted);
+        if !rotate.is_empty() {
+            let redraw = (s.redraw || s.play == Play::Dynamic) && !self.wall.manual;
+            for i in rotate {
+                self.next(i);
+                if let Some(p) = &self.wall.tiles[i].file {
+                    keep.insert(p.clone());
+                }
+            }
+            if redraw {
+                self.arrange()
+            }
+        } else if let Some(i) = due
+            && (self.upcoming.is_some() || self.library.pending.len() < 4)
+        {
+            if self.upcoming.as_ref().map(|(index, _)| *index) != Some(i) {
+                let r = self.wall.tiles[i].area;
+                let aspect = r.width() * self.viewport[0] / (r.height() * self.viewport[1]);
+                let path = self
+                    .pool
+                    .candidate(
+                        &self.wall,
+                        i,
+                        |p| self.library.info.get(p).map(|m| m.aspect()),
+                        aspect,
+                    )
+                    .filter(|p| !keep.contains(p));
+                if let Some(p) = &path {
+                    let size = if kind(p) == Some(Kind::Video) {
+                        if s.random_start { 0 } else { POSTER }
+                    } else {
+                        limit
+                    };
+                    self.library.request(p, size);
+                }
+                self.upcoming = Some((i, path));
+            }
+            if let Some((_, Some(p))) = &self.upcoming {
+                keep.insert(p.clone());
+            }
+        } else {
+            self.upcoming = None;
+        }
         let preview_count = self.library.pictures.len();
         self.library.pictures.retain(|(p, l), _| {
             if *l == 192 {
                 self.menu.is_some()
                     || (self.settings && self.tab == Panel::Saved && preview_count < 512)
+            } else if *l == POSTER {
+                keep.contains(p)
+                    && !self
+                        .players
+                        .values()
+                        .any(|v| v.path == *p && v.view().is_some())
             } else {
                 *l == limit && keep.contains(p)
             }
         });
-        if !rotate.is_empty() {
-            let redraw = (s.redraw || s.play == Play::Dynamic) && !self.wall.manual;
-            for i in rotate {
-                self.next(i)
-            }
-            if redraw {
-                self.arrange()
-            }
-        }
     }
     // Opt-in process diagnostics. No paths or media contents are logged.
     fn trace(&mut self) {
@@ -570,7 +654,7 @@ impl App {
         *last = ms;
         let mut videos = Vec::new();
         for (i, p) in &self.players {
-            videos.push(serde_json::json!({"tile":i,"native":p.native(),"limited":p.limited(),"frames":p.frames(),"position":p.position,"loops":p.loops,"size":p.dimensions(),"suspended":p.suspended,"dropped":p.drops()}));
+            videos.push(serde_json::json!({"tile":i,"native":p.native(),"limited":p.limited(),"proxy":p.using_copy(),"frames":p.frames(),"position":p.position,"loops":p.loops,"size":p.dimensions(),"suspended":p.suspended,"dropped":p.drops()}));
         }
         let visible = (0..self.wall.tiles.len())
             .filter(|&i| self.picture(i).is_some())
@@ -657,7 +741,8 @@ impl App {
             .spot
             .filter(|_| self.displays.mirror.is_none() && self.recording.is_none())
             .and_then(|i| self.wall.tiles.get(i)?.file.as_deref());
-        let loaded = self.library.poll(ctx, dt, self.wall.paused, only);
+        let upcoming = self.upcoming.as_ref().and_then(|(_, p)| p.as_deref());
+        let loaded = self.library.poll(ctx, dt, self.wall.paused, only, upcoming);
         if self
             .wall
             .tiles
@@ -731,7 +816,8 @@ impl eframe::App for App {
             self.bench = Some(bench)
         }
         let hz = self.refresh(ctx);
-        self.performance.show(ctx, &self.players, hz);
+        self.performance
+            .show(ctx, &self.players, hz, self.proxies.encoder());
         let delay = self.wake_ms();
         if delay == 12 {
             // egui subtracts the predicted render time from this deadline.

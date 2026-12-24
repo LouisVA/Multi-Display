@@ -27,6 +27,9 @@ The npm commands are convenience scripts. The application does not load JavaScri
 - `rust/wall.rs` holds the editable state, file selection rules, crop memory and undo history.
 - `rust/layout.rs` stores edges as fractions of the viewport. Smart layout compares horizontal and vertical bands. It gives priority to avoiding severe crops. Cancelling a job drops its result channel and signals the worker to stop.
 - `rust/media.rs` uses four background workers. The app requests visible files first. Shape filters can request more dimensions. The disk cache keeps up to 2,000 entries. The app checks file size and modification time on rescan. Software playback uses FFmpeg with a bounded frame queue.
+- The slideshow can preload one candidate in the last two seconds of a tile. It uses the same selection rules as rotation. Rotation checks the rules again. A video preview uses one 480-pixel frame. A failed preview does not block the player. A preloaded GIF waits for display before it advances.
+- `rust/proxy.rs` uses a shared writer lock. The bundled FFmpeg creates a silent H.264 file at 15 frames per second with a 640-pixel long edge. The file name depends on the source path, size and modification time. The worker checks dimensions and duration before it publishes a copy. It reserves 256 MiB within a 1 GiB cache and leaves 2 GiB free. It removes the oldest copies first. The .proxy extension keeps these files out of media scans.
+- Software playback allows 15 seconds for the first frame and five seconds for each subsequent frame when the player needs one. If the reader stops or times out, the player retains the texture and resumes from the original file. It allows two retries. The count resets after 30 seconds without a retry.
 - `rust/gpu.rs` uses [Windows Media Foundation](https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengine-onvideostreamtick) for compatible MP4, MOV, M4V, AVI and MKV files. The engine handles the playback clock, decoding and audio. It transfers new frames to a Direct3D 11 texture. The OpenGL renderer shares the texture through WGL. Only exports read pixels back to the CPU. Driver or playback errors switch the tile to FFmpeg.
 - An idle grid waits up to 750 ms before it checks for changes. Input and GIF deadlines can wake it earlier. Pending work, playing video, transitions and recording use shorter deadlines.
 - Windows reports the current refresh rate through the display configuration API. The video timer uses that rate with vertical synchronization. Mirroring uses the slower display as its target. The app batches shared texture unlocks and locks across all ready video tiles.
@@ -55,8 +58,11 @@ To check the GPU path, use an FFmpeg build with the `libx264` encoder to generat
 New-Item -ItemType Directory -Force out | Out-Null
 ffmpeg -f lavfi -i "testsrc2=s=1280x720:r=30" -t 10 -c:v libx264 -preset veryfast -b:v 1900k -pix_fmt yuv420p -an out/testsrc2.mp4
 $env:MULTI_DISPLAY_TEST_MP4 = (Resolve-Path out/testsrc2.mp4).Path
+$env:Path = "$PWD\target\release\ffmpeg\bin;$env:Path"
 cargo test --release --locked -- --include-ignored
 ```
+
+The optional tests also stop a real FFmpeg reader, check the video preview and switch between an original and its proxy. The commands assume you copied the packaged `ffmpeg` folder into `target\release`. The proxy test needs the bundled `libopenh264` encoder.
 
 Set `MULTI_DISPLAY_TEST_MIRROR=1` before the opt-in GPU test to verify each extended display in turn. The test checks the actual output position and size in physical pixels for five consecutive updates. At least one extended display must be available.
 

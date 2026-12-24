@@ -56,6 +56,13 @@ pub struct Settings {
     pub limit: usize,
     pub target: Option<usize>,
     pub match_shape: bool,
+    #[serde(default = "enabled")]
+    pub preload: bool,
+    #[serde(default = "enabled")]
+    pub proxies: bool,
+}
+fn enabled() -> bool {
+    true
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -78,6 +85,8 @@ impl Default for Settings {
             limit: 48,
             target: None,
             match_shape: true,
+            preload: true,
+            proxies: true,
         }
     }
 }
@@ -437,6 +446,26 @@ impl Pool {
         aspect: impl Fn(&Path) -> Option<f32>,
         target: f32,
     ) {
+        let path = self.candidate(w, i, aspect, target);
+        if let Some(p) = &path {
+            if self.seen.contains(p) {
+                self.seen.clear()
+            }
+            self.seen.insert(p.clone());
+        }
+        let t = &mut w.tiles[i];
+        t.set(path, true);
+        t.elapsed = 0.;
+    }
+
+    // Predict the next rotation without consuming the shuffle or tile history.
+    pub fn candidate(
+        &self,
+        w: &Wall,
+        i: usize,
+        aspect: impl Fn(&Path) -> Option<f32>,
+        target: f32,
+    ) -> Option<PathBuf> {
         let t = &w.tiles[i];
         let s = &w.settings;
         let filter = if t.rules.inherit {
@@ -490,15 +519,6 @@ impl Pool {
                 best = Some((rank, path))
             }
         }
-        let path = best.map(|(rank, p)| {
-            if rank.3 {
-                self.seen.clear()
-            }
-            self.seen.insert(p.clone());
-            p.clone()
-        });
-        let t = &mut w.tiles[i];
-        t.set(path, true);
-        t.elapsed = 0.;
+        best.map(|(_, p)| p.clone())
     }
 }

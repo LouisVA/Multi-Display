@@ -20,6 +20,8 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
+pub const POSTER: u32 = 480;
+
 pub fn tool(name: &str) -> Command {
     // A package must always use its own binaries, regardless of the working
     // directory. Only development builds without a bundle need PATH.
@@ -45,14 +47,14 @@ pub struct Info {
     pub width: u32,
     pub height: u32,
     pub duration: f32,
-    stamp: (u64, u64),
+    pub(crate) stamp: (u64, u64),
 }
 impl Info {
     pub fn aspect(self) -> f32 {
         self.width as f32 / self.height as f32
     }
 }
-fn stamp(p: &Path) -> Option<(u64, u64)> {
+pub(crate) fn stamp(p: &Path) -> Option<(u64, u64)> {
     let m = p.symlink_metadata().ok()?;
     Some((
         m.len(),
@@ -84,7 +86,7 @@ fn timed(mut child: Child) -> io::Result<Vec<u8>> {
         .map_err(|_| io::Error::other("Decoder stopped"))?
 }
 
-fn probe(p: &Path) -> Option<Info> {
+pub(crate) fn probe(p: &Path) -> Option<Info> {
     let stamp = stamp(p)?;
     let (width, height, duration) = if let Ok((w, h)) = image::image_dimensions(p) {
         (w, h, 0.)
@@ -353,10 +355,17 @@ impl Library {
             }
         }
     }
-    pub fn poll(&mut self, ctx: &Context, dt: f32, paused: bool, only: Option<&Path>) -> bool {
+    pub fn poll(
+        &mut self,
+        ctx: &Context,
+        dt: f32,
+        paused: bool,
+        only: Option<&Path>,
+        upcoming: Option<&Path>,
+    ) -> bool {
         if !paused {
             for ((path, _), picture) in &mut self.pictures {
-                if only.is_none_or(|p| p == path) {
+                if only.is_none_or(|p| p == path) && upcoming != Some(path.as_path()) {
                     picture.advance(ctx, Duration::from_secs_f32(dt));
                 }
             }
@@ -372,6 +381,7 @@ impl Library {
                 // New pictures missed the advance pass above. Schedule the
                 // first GIF deadline before the idle grid goes to sleep.
                 if !paused
+                    && upcoming != Some(p.as_path())
                     && only.is_none_or(|path| path == p)
                     && let Some(stream) = &animation
                 {
@@ -379,7 +389,7 @@ impl Library {
                 }
                 picture.animation = animation;
                 self.pictures.insert((p, limit), picture);
-            } else if m.is_none() || limit > 0 {
+            } else if limit != POSTER && (m.is_none() || limit > 0) {
                 self.failed.insert(p);
             }
             changed = true;
@@ -417,6 +427,47 @@ fn limited_video_advances_at_half_cadence_and_pauses() {
     }
     assert_eq!(playback.time, current);
     assert!(player.view().is_some());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "Requires bundled FFmpeg and MULTI_DISPLAY_TEST_MP4"]
+fn interrupted_reader_keeps_frame_and_limits_restarts() {
+    let source = PathBuf::from(std::env::var_os("MULTI_DISPLAY_TEST_MP4").unwrap());
+    let info = probe(&source).unwrap();
+    let mut player = Player::software(&source, info, 320, 2., true).unwrap();
+    let mut playback = Playback {
+        time: 2.,
+        muted: true,
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    for attempt in 0..=2 {
+        let frames = player.frames();
+        while player.frames() == frames {
+            player.update(&ctx, &mut playback, false, 0.05).unwrap();
+            thread::sleep(Duration::from_millis(5));
+            assert!(Instant::now() < deadline);
+        }
+        let Backend::Software(reader) = &mut player.backend else {
+            panic!()
+        };
+        reader._video.0.kill().unwrap();
+        while player.update(&ctx, &mut playback, false, 0.05).is_ok() {
+            thread::sleep(Duration::from_millis(5));
+            assert!(Instant::now() < deadline);
+        }
+        let frame = player.view().unwrap().id();
+        let result = player.recover(info, 320, playback.time);
+        if attempt == 2 {
+            assert!(result.is_err());
+        } else {
+            result.unwrap();
+            assert_eq!(player.position, playback.time);
+            assert_eq!(player.view().unwrap().id(), frame);
+        }
+    }
 }
 
 impl Drop for Process {
@@ -457,11 +508,52 @@ impl<'a> View<'a> {
 
 struct Software {
     limited: bool,
+    copy: Option<PathBuf>,
+    started: bool,
+    last_frame: Instant,
+    retries: u8,
+    last_retry: Option<Instant>,
+    repeat: bool,
     _video: Process,
     rx: Receiver<RgbaImage>,
     audio: Option<Process>,
     rate: f32,
     frame: Option<Picture>,
+}
+impl Software {
+    fn reader(
+        path: &Path,
+        (w, h): (u32, u32),
+        at: f32,
+        repeat: bool,
+        limited: bool,
+    ) -> io::Result<(Process, Receiver<RgbaImage>)> {
+        let mut process = Process(decoder(path, w, h, at, false, repeat, limited)?);
+        let mut stream = process.0.stdout.take().unwrap();
+        let (tx, rx) = bounded(2);
+        thread::Builder::new()
+            .name("video reader".into())
+            .spawn(move || {
+                loop {
+                    let mut frame = RgbaImage::new(w, h);
+                    if stream.read_exact(frame.as_mut()).is_err() || tx.send(frame).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok((process, rx))
+    }
+
+    fn restart(&mut self, path: &Path, size: (u32, u32), at: f32, repeat: bool) -> io::Result<()> {
+        let (process, rx) = Self::reader(path, size, at, repeat, self.limited)?;
+        self._video = process;
+        self.rx = rx;
+        self.last_frame = Instant::now();
+        self.started = false;
+        self.audio = None;
+        self.repeat = repeat;
+        Ok(())
+    }
 }
 enum Backend {
     Software(Software),
@@ -480,6 +572,49 @@ pub struct Player {
     pub loops: u64,
 }
 impl Player {
+    pub fn recover(&mut self, info: Info, limit: u32, at: f32) -> io::Result<()> {
+        match &mut self.backend {
+            Backend::Software(s) => {
+                if s.last_retry
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    s.retries = 0;
+                }
+                if s.retries >= 2 {
+                    return Err(io::Error::other("Video failed after two restarts"));
+                }
+                s.restart(&self.path, self.size, at, info.duration > 0.)?;
+                s.copy = None;
+                s.retries += 1;
+                s.last_retry = Some(Instant::now());
+                self.position = at;
+                self.ended = false;
+            }
+            #[cfg(windows)]
+            Backend::Windows(_) => *self = Self::open(&self.path, info, limit, at)?,
+        }
+        Ok(())
+    }
+    pub fn using_copy(&self) -> bool {
+        matches!(&self.backend, Backend::Software(s) if s.copy.is_some())
+    }
+
+    // Keep the last displayed texture and playback clock until the replacement
+    // reader produces a frame. Audio always reads the original file.
+    pub fn switch_source(&mut self, copy: Option<&Path>, info: Info) -> io::Result<()> {
+        if let Backend::Software(s) = &mut self.backend
+            && s.copy.as_deref() != copy
+        {
+            s.restart(
+                copy.unwrap_or(&self.path),
+                self.size,
+                self.position,
+                info.duration > 0.,
+            )?;
+            s.copy = copy.map(Path::to_owned);
+        }
+        Ok(())
+    }
     pub fn limited(&self) -> bool {
         matches!(&self.backend, Backend::Software(s) if s.limited)
     }
@@ -518,6 +653,7 @@ impl Player {
             Backend::Windows(v) => v.resume(),
             Backend::Software(s) => {
                 s.audio = None;
+                s.last_frame = Instant::now();
             } // The bounded pipe stops decoding when we stop reading.
         }
         true
@@ -551,10 +687,8 @@ impl Player {
                 }
             }
             Backend::Software(s) => {
-                let mut next = Self::software(&self.path, info, limit, self.position, s.limited)?;
-                next.software_frames = self.software_frames;
-                next.loops = self.loops;
-                *self = next;
+                let path = s.copy.clone().unwrap_or_else(|| self.path.clone());
+                s.restart(&path, size, self.position, info.duration > 0.)?;
             }
         }
         self.size = size;
@@ -617,22 +751,18 @@ impl Player {
         limited: bool,
     ) -> io::Result<Self> {
         let (w, h) = scaled(info, limit);
-        let mut child = decoder(path, w, h, at, false, info.duration > 0., limited)?;
-        let mut stream = child.stdout.take().unwrap();
-        let (tx, rx) = bounded(2);
-        thread::spawn(move || {
-            loop {
-                let mut frame = RgbaImage::new(w, h);
-                if stream.read_exact(frame.as_mut()).is_err() || tx.send(frame).is_err() {
-                    break;
-                }
-            }
-        });
+        let (process, rx) = Software::reader(path, (w, h), at, info.duration > 0., limited)?;
         Ok(Self {
             path: path.to_owned(),
             backend: Backend::Software(Software {
                 limited,
-                _video: Process(child),
+                copy: None,
+                started: false,
+                last_frame: Instant::now(),
+                retries: 0,
+                last_retry: None,
+                repeat: info.duration > 0.,
+                _video: process,
                 rx,
                 frame: None,
                 audio: None,
@@ -693,12 +823,15 @@ impl Player {
             }
         };
         let step = if s.limited { 1. / 15. } else { 1. / 30. };
-        if s.frame.is_none() || self.position + step <= p.time {
+        if paused || p.paused {
+            s.last_frame = Instant::now();
+        }
+        if !s.started || self.position + step <= p.time {
             let mut latest = None;
             loop {
                 match s.rx.try_recv() {
                     Ok(img) => {
-                        if latest.is_some() || s.frame.is_some() {
+                        if latest.is_some() || s.started {
                             self.position += step
                         }
                         latest = Some(img);
@@ -707,25 +840,38 @@ impl Player {
                         }
                     }
                     Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                        self.ended = true;
+                        if !s.repeat && s.started {
+                            self.ended = true;
+                            break;
+                        }
+                        if latest.is_none() {
+                            return Err(io::Error::other("Video reader closed"));
+                        }
                         break;
                     }
                     Err(_) => break,
                 }
             }
             if let Some(img) = latest {
+                s.started = true;
+                s.last_frame = Instant::now();
                 self.software_frames += 1;
                 if let Some(frame) = &mut s.frame {
                     frame.replace(img);
                 } else {
                     s.frame = Some(Picture::upload(ctx, img));
                 }
+            } else if s.last_frame.elapsed() > Duration::from_secs(if s.started { 5 } else { 15 }) {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Video stopped advancing",
+                ));
             }
         }
         if paused || p.muted || p.paused || s.rate != p.speed {
             s.audio = None;
         }
-        if !paused && !p.muted && !p.paused && s.audio.is_none() && s.frame.is_some() {
+        if !paused && !p.muted && !p.paused && s.audio.is_none() && s.started {
             s.rate = p.speed;
             s.audio = tool("ffplay")
                 .args([
@@ -741,7 +887,7 @@ impl Player {
                 .ok()
                 .map(Process)
         }
-        if !paused && !p.paused && s.frame.is_some() {
+        if !paused && !p.paused && s.started && p.time - self.position < 0.5 {
             p.time += dt * p.speed;
         }
         Ok(())
