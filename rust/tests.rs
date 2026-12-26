@@ -47,9 +47,37 @@ fn preload_does_not_consume_history_or_shuffle() {
 }
 
 #[test]
+fn failed_history_thumbnail_does_not_block_the_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.png");
+    let mut library = crate::media::Library::new(&dir.path().join("dimensions.json"));
+    let ctx = eframe::egui::Context::default();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    for size in [192, 640] {
+        library.request(&path, size);
+        while !library.pending.is_empty() {
+            library.poll(&ctx, 0., false, None, None);
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(!library.failed.contains(&path));
+        if size == 192 {
+            image::RgbaImage::new(4, 4).save(&path).unwrap();
+        }
+    }
+    assert!(library.pictures.contains_key(&(path, 640)));
+}
+
+#[test]
 fn previous_settings_load_with_playback_defaults() {
     let mut json = serde_json::to_value(Settings::default()).unwrap();
-    for key in ["proxies", "preload"] {
+    for key in [
+        "proxies",
+        "preload",
+        "smart_shuffle",
+        "mix_folders",
+        "folder_weights",
+    ] {
         json.as_object_mut().unwrap().remove(key);
     }
     assert_eq!(
@@ -371,4 +399,108 @@ fn rotation_selection_and_history() {
         h.save(&w)
     }
     assert_eq!(h.undo.len(), 40);
+}
+
+#[test]
+fn weighted_folders_ignore_size_and_preserve_turns_on_preview() {
+    let mut wall = Wall {
+        folders: vec!["photos".into(), "photos/trips".into()],
+        ..Default::default()
+    };
+    wall.grid(1, [640., 480.]);
+    wall.settings.mix_folders = true;
+    wall.settings.folder_weights = vec![1, 3];
+    let mut pool = Pool::default();
+    let files = (0..60)
+        .map(|i| format!("photos/{i}.jpg").into())
+        .chain((0..4).map(|i| format!("photos/trips/{i}.png").into()))
+        .collect();
+    pool.replace(files);
+    let mut trips = 0;
+    for _ in 0..80 {
+        let credit = pool.credit;
+        let prediction = pool.candidate(&wall, 0, |_| None, 1.);
+        assert_eq!(credit, pool.credit);
+        assert_ne!(prediction, wall.tiles[0].file);
+        pool.next(&mut wall, 0, |_| None, 1.);
+        assert_eq!(prediction, wall.tiles[0].file);
+        trips += usize::from(prediction.unwrap().starts_with("photos/trips"));
+    }
+    assert_eq!(trips, 60);
+    let credit = pool.credit;
+    wall.tiles[0].rules.source = Some("photos/trips".into());
+    pool.next(&mut wall, 0, |_| None, 1.);
+    assert!(
+        wall.tiles[0]
+            .file
+            .as_ref()
+            .unwrap()
+            .starts_with("photos/trips")
+    );
+    assert_eq!(pool.credit, credit);
+    wall.tiles[0].rules.source = None;
+    wall.settings.favourites = true;
+    pool.favourites.insert("photos/3.jpg".into());
+    pool.next(&mut wall, 0, |_| None, 1.);
+    assert_eq!(wall.tiles[0].file, Some("photos/3.jpg".into()));
+    assert_eq!(pool.credit, credit);
+}
+
+#[test]
+fn smart_shuffle_retains_recency_across_rescans_and_filters() {
+    let mut wall = Wall::default();
+    wall.grid(1, [640., 480.]);
+    let mut pool = Pool::default();
+    let files: Vec<std::path::PathBuf> = (0..5).map(|i| format!("{i}.png").into()).collect();
+    pool.replace(files.clone());
+    let mut choices = vec![];
+    for _ in 0..5 {
+        pool.next(&mut wall, 0, |_| None, 1.);
+        let path = wall.tiles[0].file.clone().unwrap();
+        assert!(!choices.contains(&path));
+        choices.push(path);
+        pool.replace(files.clone());
+    }
+    pool.favourites.insert(choices[2].clone());
+    wall.settings.favourites = true;
+    pool.next(&mut wall, 0, |_| None, 1.);
+    assert_eq!(wall.tiles[0].file.as_ref(), Some(&choices[2]));
+    wall.settings.favourites = false;
+    pool.next(&mut wall, 0, |_| None, 1.);
+    assert_eq!(wall.tiles[0].file.as_ref(), Some(&choices[0]));
+    let mut changed = files;
+    changed.retain(|p| p != &choices[3]);
+    changed.push("new.jpg".into());
+    pool.replace(changed);
+    assert!(!pool.seen.contains_key(&choices[3]));
+    pool.next(&mut wall, 0, |_| None, 1.);
+    assert_eq!(wall.tiles[0].file, Some("new.jpg".into()));
+}
+
+#[test]
+fn folder_weights_follow_saved_grids_and_leave_templates_portable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wall = Wall {
+        folders: vec![dir.path().join("a"), dir.path().join("b")],
+        ..Default::default()
+    };
+    wall.grid(2, [640., 480.]);
+    wall.settings.mix_folders = true;
+    wall.settings.smart_shuffle = false;
+    wall.settings.folder_weights = vec![4, 1];
+    for mode in [Save::Layout, Save::Exact, Save::Template] {
+        let saved = wall.snapshot(mode);
+        let loaded: Wall = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        validate(&loaded).unwrap();
+        assert_eq!(loaded, saved);
+        if mode == Save::Template {
+            assert!(loaded.settings.folder_weights.is_empty());
+        } else {
+            assert_eq!(loaded.settings.folder_weights, vec![4, 1]);
+        }
+    }
+    for invalid in [vec![0], vec![11, 1], vec![1, 2, 3]] {
+        wall.settings.folder_weights = invalid;
+        assert!(validate(&wall).is_err());
+    }
 }

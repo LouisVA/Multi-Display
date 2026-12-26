@@ -266,6 +266,7 @@ pub struct Library {
     rx: Receiver<Reply>,
     pub(crate) pending: HashSet<(PathBuf, u32)>,
     pub failed: HashSet<PathBuf>,
+    failed_thumbnails: HashSet<PathBuf>,
     pub info: HashMap<PathBuf, Info>,
     pub pictures: HashMap<(PathBuf, u32), Picture>,
     pub peak: Arc<AtomicUsize>,
@@ -311,6 +312,7 @@ impl Library {
             rx,
             pending: HashSet::new(),
             failed: HashSet::new(),
+            failed_thumbnails: HashSet::new(),
             pictures: HashMap::new(),
             info,
             peak,
@@ -320,6 +322,7 @@ impl Library {
         self.info.retain(|p, m| stamp(p) == Some(m.stamp));
         self.pictures.retain(|(p, _), _| self.info.contains_key(p));
         self.failed.clear();
+        self.failed_thumbnails.clear();
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let entries: HashMap<_, _> = self
@@ -333,6 +336,7 @@ impl Library {
     pub fn request(&mut self, p: &Path, limit: u32) {
         let key = (p.to_owned(), limit);
         if self.failed.contains(p)
+            || (limit == 192 && self.failed_thumbnails.contains(p))
             || self.pictures.contains_key(&key)
             || (limit == 0 && self.info.contains_key(p))
             || !self.pending.insert(key)
@@ -389,6 +393,9 @@ impl Library {
                 }
                 picture.animation = animation;
                 self.pictures.insert((p, limit), picture);
+            } else if limit == 192 {
+                // A missing gallery or history thumbnail must not stop playback.
+                self.failed_thumbnails.insert(p);
             } else if limit != POSTER && (m.is_none() || limit > 0) {
                 self.failed.insert(p);
             }

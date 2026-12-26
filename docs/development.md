@@ -25,6 +25,8 @@ The npm commands are convenience scripts. The application does not load JavaScri
 
 - `rust/app.rs` and `rust/app/` handle window updates, settings, tile input, playback and export controls.
 - `rust/wall.rs` holds the editable state, file selection rules, crop memory and undo history.
+- Folder mixing uses smooth weighted round robin. Each eligible folder earns its weight per turn. The chosen folder spends the sum of those weights. Preloading predicts the choice without changing the balance. Tiles with a fixed source bypass the mix.
+- `rust/app/recent.rs` tracks the latest 100 distinct files with a frame ready for display. It excludes hidden tiles unless the mirror shows them. The list stays in memory. Smart shuffle separately tracks selection order across folder rescans.
 - `rust/layout.rs` stores edges as fractions of the viewport. Smart layout compares horizontal and vertical bands. It gives priority to avoiding severe crops. Cancelling a job drops its result channel and signals the worker to stop.
 - `rust/media.rs` uses four background workers. The app requests visible files first. Shape filters can request more dimensions. The disk cache keeps up to 2,000 entries. The app checks file size and modification time on rescan. Software playback uses FFmpeg with a bounded frame queue.
 - The slideshow can preload one candidate in the last two seconds of a tile. It uses the same selection rules as rotation. Rotation checks the rules again. A video preview uses one 480-pixel frame. A failed preview does not block the player. A preloaded GIF waits for display before it advances.

@@ -17,6 +17,7 @@ The desktop application and interface use Rust and egui. Both Windows x64 packag
 | --- | --- |
 | Lock or unlock a file | Right-click the tile. You can also select a tile with Tab and press Enter. |
 | Browse | Use the hover arrows, arrow keys or Shift + scroll. Each tile remembers up to 50 earlier files. |
+| Display history | Point to a tile and press **H**. Select a recent file to show it in that tile and lock it. |
 | Open tile options | Select **•••** or press **M**. |
 | Choose a file | Open **Choose media**. Search, filter or sort. Click a thumbnail to lock it in place. Drag it to assign it to another tile. Right-click a thumbnail to mark a favourite. |
 | Zoom and pan | Scroll to zoom at the pointer. Drag the image to move it. Middle-click to reset the framing. |
@@ -37,6 +38,20 @@ The desktop application and interface use Rust and egui. Both Windows x64 packag
 Add up to 16 source folders. Select **Include subfolders** to scan nested folders. Folder watching starts on. Missing locked files keep their places. Drop files from Explorer onto a tile to assign them in order. Additional files use unlocked tiles.
 
 Use **Crop and position** to select Crop or Fit and adjust the framing. Enable **Remember crops in this tile** to store up to 50 framings for that tile. Use **Rotation** to set a source folder, media type, shape, favourites filter or time interval. Use **Ignore media** to exclude a file. Restore it in **Saved**.
+
+## Mix folders and find recent files
+
+1. Open **Settings → Layout**.
+2. Select **Add folder** to add a second folder.
+3. Select **Mix folders by weight**.
+4. Set a weight from 1 to 10 for each folder. Equal weights give each folder the same number of turns over time. For example, give photos a weight of 3 and videos a weight of 1 for about three photo selections per video selection.
+5. Select **Shuffle unlocked tiles now** to apply the mix immediately. You can also wait for the next rotation.
+
+The app avoids visible files when other files qualify. Tile rules, the video limit and the video target take priority over the mix. A tile with its own source folder uses that folder. If folders overlap, the most specific folder gets the turn. Dropped files outside all folders share a weight of 1. Layouts and exact saves keep the weights. Templates start with equal weights.
+
+**Smart shuffle** is on by default in **Settings → Playback**. It prefers unseen files, then files shown least recently. It remembers the order when a folder refreshes. Turn it off to use the previous shuffle cycle.
+
+**Settings → History** shows up to 100 distinct files from this grid, most recent first. Select a destination tile before you select a file. Use **Ctrl+Z** to undo the assignment. **Clear** empties the list and keeps the grid unchanged. Each window keeps its own list in memory. Opening another grid or closing the window clears the list.
 
 ## Playback and output
 

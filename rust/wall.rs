@@ -2,7 +2,7 @@ use crate::layout::{Area, Mode, uniform};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -60,6 +60,12 @@ pub struct Settings {
     pub preload: bool,
     #[serde(default = "enabled")]
     pub proxies: bool,
+    #[serde(default = "enabled")]
+    pub smart_shuffle: bool,
+    #[serde(default)]
+    pub mix_folders: bool,
+    #[serde(default)]
+    pub folder_weights: Vec<u8>,
 }
 fn enabled() -> bool {
     true
@@ -87,6 +93,9 @@ impl Default for Settings {
             match_shape: true,
             preload: true,
             proxies: true,
+            smart_shuffle: true,
+            mix_folders: false,
+            folder_weights: vec![],
         }
     }
 }
@@ -292,6 +301,7 @@ impl Wall {
         }
         if kind == Save::Template {
             w.folders.clear();
+            w.settings.folder_weights.clear();
             w.loose.clear();
             w.ignored.clear()
         }
@@ -425,19 +435,29 @@ pub fn kind(p: &Path) -> Option<Kind> {
     }
 }
 
+// One slot per source folder and one for loose files outside these folders.
+const SOURCES: usize = 17;
+
 #[derive(Default)]
 pub struct Pool {
     pub files: Vec<PathBuf>,
-    pub seen: HashSet<PathBuf>,
+    pub seen: HashMap<PathBuf, u64>,
     pub favourites: HashSet<PathBuf>,
+    pub turn: u64,
+    pub credit: [i64; SOURCES],
 }
 impl Pool {
     pub fn replace(&mut self, mut files: Vec<PathBuf>) {
         files.sort();
         files.dedup();
+        self.seen.retain(|p, _| files.binary_search(p).is_ok());
         files.shuffle(&mut rand::rng());
         self.files = files;
-        self.seen.clear()
+    }
+
+    pub fn remember(&mut self, p: &Path) {
+        self.turn += 1;
+        self.seen.insert(p.to_owned(), self.turn);
     }
     pub fn next(
         &mut self,
@@ -446,12 +466,13 @@ impl Pool {
         aspect: impl Fn(&Path) -> Option<f32>,
         target: f32,
     ) {
-        let path = self.candidate(w, i, aspect, target);
+        let (path, credit) = self.choose(w, i, aspect, target);
+        self.credit = credit;
         if let Some(p) = &path {
-            if self.seen.contains(p) {
+            if !w.settings.smart_shuffle && self.seen.contains_key(p) {
                 self.seen.clear()
             }
-            self.seen.insert(p.clone());
+            self.remember(p);
         }
         let t = &mut w.tiles[i];
         t.set(path, true);
@@ -466,6 +487,16 @@ impl Pool {
         aspect: impl Fn(&Path) -> Option<f32>,
         target: f32,
     ) -> Option<PathBuf> {
+        self.choose(w, i, aspect, target).0
+    }
+
+    fn choose(
+        &self,
+        w: &Wall,
+        i: usize,
+        aspect: impl Fn(&Path) -> Option<f32>,
+        target: f32,
+    ) -> (Option<PathBuf>, [i64; SOURCES]) {
         let t = &w.tiles[i];
         let s = &w.settings;
         let filter = if t.rules.inherit {
@@ -480,6 +511,13 @@ impl Pool {
             .enumerate()
             .filter(|(j, t)| *j != i && t.file.as_deref().and_then(kind) == Some(Kind::Video))
             .count();
+        let mix = s.mix_folders && w.folders.len() > 1 && t.rules.source.is_none();
+        let mut weights = [1i64; SOURCES];
+        for (weight, value) in weights.iter_mut().zip(&s.folder_weights) {
+            *weight = i64::from((*value).clamp(1, 10));
+        }
+        let mut eligible = [false; SOURCES];
+        let mut tier = None;
         let mut best = None;
         for path in &self.files {
             let Some(k) = kind(path) else { continue };
@@ -503,22 +541,54 @@ impl Pool {
             } {
                 continue;
             }
+            let priority = (
+                visible.contains(path),
+                Some(path) == t.file.as_ref(),
+                s.target.is_some_and(|n| (videos < n) != (k == Kind::Video)),
+            );
+            if tier.is_some_and(|old| priority > old) {
+                continue;
+            }
+            if tier != Some(priority) {
+                tier = Some(priority);
+                eligible.fill(false);
+                best = None;
+            }
+            let group = if mix {
+                // The most specific folder owns a file in overlapping scans.
+                w.folders
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, dir)| path.starts_with(dir))
+                    .max_by_key(|(_, dir)| dir.as_os_str().len())
+                    .map_or(SOURCES - 1, |(j, _)| j)
+            } else {
+                0
+            };
+            eligible[group] = true;
             let fit = if s.match_shape {
                 a.map_or(0.5, |r| (target / r).min(r / target))
             } else {
                 0.
             };
-            let rank = (
-                visible.contains(path),
-                Some(path) == t.file.as_ref(),
-                s.target.is_some_and(|n| (videos < n) != (k == Kind::Video)),
-                self.seen.contains(path),
-                -fit,
-            );
-            if best.as_ref().is_none_or(|(old, _)| rank < *old) {
-                best = Some((rank, path))
+            let last = self.seen.get(path).copied().unwrap_or(0);
+            let recency = if s.smart_shuffle { last } else { last.min(1) };
+            let rank = (-(self.credit[group] + weights[group]), recency, -fit);
+            if best.as_ref().is_none_or(|(old, _, _)| rank < *old) {
+                best = Some((rank, path, group))
             }
         }
-        best.map(|(_, p)| p.clone())
+        // Smooth weighted round robin. Only folders with an eligible file earn
+        // credit. A restricted tile cannot distort the mix on other tiles.
+        let mut credit = self.credit;
+        if mix && let Some((_, _, winner)) = best {
+            for j in 0..SOURCES {
+                if eligible[j] {
+                    credit[j] += weights[j];
+                    credit[winner] -= weights[j];
+                }
+            }
+        }
+        (best.map(|(_, p, _)| p.clone()), credit)
     }
 }

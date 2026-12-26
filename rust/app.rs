@@ -18,12 +18,14 @@ use std::{
 
 mod canvas;
 mod controls;
+mod recent;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum Panel {
     #[default]
     Layout,
     Playback,
+    History,
     Saved,
 }
 pub struct App {
@@ -38,6 +40,7 @@ pub struct App {
     gpu: crate::gpu::Runtime,
     pub store: Store,
     pub history: History,
+    recent: recent::Recent,
     pub viewport: [f32; 2],
     pub job: Option<layout::Job>,
     pub displays: Displays,
@@ -97,6 +100,7 @@ impl App {
             gpu: Default::default(),
             store: Store(root),
             history: History::default(),
+            recent: Default::default(),
             viewport: [1280., 800.],
             job: None,
             displays: Displays::default(),
@@ -162,6 +166,7 @@ impl App {
     }
     pub fn travel(&mut self, redo: bool) {
         if self.history.travel(&mut self.wall, redo) {
+            self.pool.credit.fill(0);
             self.cancel_selection();
             self.job = None;
             self.layout_needed = false;
@@ -202,6 +207,9 @@ impl App {
         self.proxies.poll(&HashSet::new());
         self.cancel_selection();
         self.history = History::default();
+        self.recent = Default::default();
+        self.pool.seen.clear();
+        self.pool.credit.fill(0);
         self.job = None;
         self.layout_needed = false;
         self.pool.files.clear();
@@ -270,6 +278,7 @@ impl App {
         );
     }
     fn browse(&mut self, i: usize, prev: bool) {
+        self.upcoming = None;
         self.edit();
         if !self.wall.tiles[i].browse(prev) && !prev {
             self.next(i)
@@ -630,6 +639,7 @@ impl App {
         self.library.pictures.retain(|(p, l), _| {
             if *l == 192 {
                 self.menu.is_some()
+                    || (self.settings && self.tab == Panel::History)
                     || (self.settings && self.tab == Panel::Saved && preview_count < 512)
             } else if *l == POSTER {
                 keep.contains(p)
@@ -729,10 +739,14 @@ impl App {
             self.players
                 .retain(|_, player| self.library.info.contains_key(&player.path));
             let paths: HashSet<_> = files.iter().collect();
+            self.recent.prune(&paths);
             for t in &mut self.wall.tiles {
                 if t.file.as_ref().is_some_and(|p| !paths.contains(p)) && !t.locked {
                     t.set(None, false)
                 }
+            }
+            if !self.wall.settings.smart_shuffle {
+                self.pool.seen.clear();
             }
             self.pool.replace(files);
             self.fill();
