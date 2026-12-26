@@ -20,10 +20,22 @@ pub(super) fn action(ui: &mut Ui, label: &str) -> bool {
         .clicked()
 }
 pub(super) fn section(ui: &mut Ui, label: &str) {
-    ui.add_space(8.);
-    ui.separator();
-    ui.add_space(4.);
-    ui.strong(label);
+    ui.add_space(6.);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .size(14.)
+                .strong()
+                .color(Color32::from_rgb(121, 225, 203)),
+        );
+        let rect = ui.available_rect_before_wrap();
+        let y = ui.cursor().min.y + ui.spacing().interact_size.y * 0.5;
+        ui.painter().hline(
+            rect.x_range(),
+            y,
+            Stroke::new(1_f32, Color32::from_rgb(53, 64, 80)),
+        );
+    });
 }
 impl App {
     pub(super) fn leave(&mut self) -> bool {
@@ -125,148 +137,18 @@ impl App {
                         }
                     }
                     ui.add_space(9.);
+                    if ui
+                        .add_sized([228., 36.], Button::new("Open Electron layout"))
+                        .clicked()
+                    {
+                        self.settings = true;
+                        self.tab = Panel::Saved;
+                    }
                     self.workspace_picker(ui);
                     ui.weak("Or drop files here");
                     ui.small(concat!("Rust ", env!("CARGO_PKG_VERSION")));
                 });
             });
-    }
-    fn saved(&mut self, ui: &mut Ui) {
-        section(ui, "Saved layouts");
-        for i in 0..self.presets.len() {
-            let p = &self.presets[i];
-            let (id, kind, name) = (p.id, p.kind, p.name.clone());
-            if ui
-                .selectable_label(
-                    self.selected == Some(id),
-                    format!(
-                        "{}   ·   {:?}   ·   {} tiles",
-                        name,
-                        kind,
-                        p.wall.tiles.len()
-                    ),
-                )
-                .on_hover_ui(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(220., 140.), Sense::hover());
-                    for tile in &p.wall.tiles {
-                        let a = tile.area;
-                        let rect = Rect::from_min_max(
-                            r.min + vec2(a.left * 220., a.top * 140.),
-                            r.min + vec2(a.right * 220., a.bottom * 140.),
-                        )
-                        .shrink(1.);
-                        ui.painter().rect_filled(
-                            rect,
-                            1.,
-                            if tile.locked {
-                                Color32::from_rgb(50, 130, 115)
-                            } else {
-                                Color32::DARK_GRAY
-                            },
-                        );
-                        if let Some(path) = &tile.file {
-                            self.library.request(path, 192);
-                            if let Some(pic) = self.library.pictures.get(&(path.clone(), 192)) {
-                                ui.painter().image(
-                                    pic.texture.id(),
-                                    rect,
-                                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                    Color32::WHITE,
-                                );
-                            }
-                        }
-                    }
-                })
-                .clicked()
-            {
-                let mut w = p.wall.clone();
-                if self.leave() {
-                    if kind == Save::Template {
-                        w.folders = self.wall.folders.clone();
-                        w.loose = self.wall.loose.clone();
-                    }
-                    self.wall = w;
-                    self.reset();
-                    self.selected = Some(id);
-                    self.title = name;
-                    self.save_kind = kind;
-                    return;
-                }
-            }
-        }
-        section(ui, "Save as");
-        if choice(
-            ui,
-            &mut self.save_kind,
-            &[Save::Layout, Save::Exact, Save::Template],
-        ) {
-            self.selected = None
-        }
-        ui.weak(match self.save_kind {
-            Save::Layout => "Keep the layout and locked files.",
-            Save::Exact => "Keep every file, crop and playback position.",
-            Save::Template => "Use the layout with any folder.",
-        });
-        ui.add(
-            TextEdit::singleline(&mut self.title)
-                .hint_text("Layout name")
-                .char_limit(80),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Save new").clicked() {
-                let r = self.save(false);
-                self.note(r)
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), Button::new("Overwrite"))
-                .clicked()
-            {
-                let r = self.save(true);
-                self.note(r)
-            }
-        });
-        if let Some(id) = self.selected
-            && ui.button("Delete saved layout").clicked()
-            && MessageDialog::new()
-                .set_title("Delete saved layout?")
-                .set_description("The current grid will stay open.")
-                .set_buttons(MessageButtons::YesNo)
-                .show()
-                == MessageDialogResult::Yes
-        {
-            match self
-                .store
-                .change(self.owner(self.save_kind), Some(id), None)
-            {
-                Ok(()) => {
-                    self.selected = None;
-                    self.title.clear();
-                    self.reload_presets()
-                }
-                Err(e) => self.message = e.to_string(),
-            }
-        }
-        if action(ui, "Remember for next launch") {
-            let r = self.remember();
-            self.note(r)
-        }
-        if self.dirty {
-            ui.label("Unsaved changes");
-        }
-        section(ui, "Ignored files");
-        for path in self.wall.ignored.clone() {
-            if ui
-                .button(format!(
-                    "Restore  {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ))
-                .clicked()
-            {
-                self.edit();
-                self.wall.ignored.remove(&path);
-                self.fill()
-            }
-        }
     }
     pub(super) fn layout_settings(&mut self, ui: &mut Ui) {
         let before = self.wall.clone();
@@ -286,11 +168,38 @@ impl App {
                 .integer()
                 .text("Gap (px)"),
         );
+        section(ui, "Framing");
         choice_fit(ui, &mut s.fit);
+        let overrides = self
+            .wall
+            .tiles
+            .iter()
+            .filter(|t| t.crop.fit.is_some())
+            .count();
+        if overrides > 0 {
+            ui.horizontal_wrapped(|ui| {
+                ui.small(if overrides == 1 {
+                    "1 tile uses its own framing.".to_string()
+                } else {
+                    format!("{overrides} tiles use their own framing.")
+                });
+                if ui
+                    .small_button("Use grid framing")
+                    .on_hover_text(
+                        "Keep zoom and position. Remove individual Fit and Crop choices.",
+                    )
+                    .clicked()
+                {
+                    for t in &mut self.wall.tiles {
+                        t.crop.fit = None;
+                    }
+                }
+            });
+        }
         ui.checkbox(&mut s.snap, "Snap dividers into alignment");
         ui.checkbox(&mut s.redraw, "Redraw grid on rotation");
         if mode || slots {
-            self.wall.grid(n, self.viewport);
+            self.wall.grid(n, self.output_size.unwrap_or(self.viewport));
             self.cancel_selection();
             self.fill();
             self.arrange()
@@ -387,54 +296,62 @@ impl App {
     pub(super) fn playback_settings(&mut self, ui: &mut Ui, ctx: &Context) {
         let before = self.wall.clone();
         let s = &mut self.wall.settings;
-        section(ui, "Playback mode");
-        ui.add(
-            Slider::new(&mut s.crossfade_ms, 0..=1500)
-                .step_by(50.)
-                .suffix(" ms")
-                .text("Crossfade"),
-        )
-        .on_hover_text(
-            "Blend files during rotation, shuffle and browsing. Set to 0 for an immediate switch.",
-        );
-        if ui
-            .checkbox(&mut s.smart_shuffle, "Smart shuffle")
-            .on_hover_text("Show unseen files first. Then prefer the least recently shown files.")
-            .changed()
-        {
-            self.upcoming = None;
-            self.pool.seen.clear();
-        }
-        ui.checkbox(&mut s.preload, "Preload upcoming tiles");
-        ui.checkbox(&mut s.proxies, "Cache smaller videos for large grids")
-            .on_hover_text("Create silent playback copies for demanding tiles. The cache uses up to 1 GiB in local app data. Audio still comes from the original.");
-        if s.proxies {
-            ui.weak(self.proxies.status());
-        }
+        section(ui, "Play and rotate");
         let dynamic = choice(
             ui,
             &mut s.play,
             &[Play::Static, Play::Slideshow, Play::Dynamic],
         ) && s.play == Play::Dynamic;
+        ui.small(match s.play {
+            Play::Static => "Keep the current files until you change them.",
+            Play::Slideshow => "Rotate unlocked tiles. Keep the current grid.",
+            Play::Dynamic => "Rotate files and adjust the grid to their shapes.",
+        });
         ui.add(
             Slider::new(&mut s.seconds, 3.0..=120.)
                 .integer()
                 .text("Photo time (s)"),
         );
-        let filter = choice(ui, &mut s.filter, &[Kind::Mixed, Kind::Image, Kind::Video]);
-        ui.checkbox(&mut s.video_loop, "Loop videos");
-        ui.checkbox(&mut s.favourites, "Favourites only");
-        ui.checkbox(&mut s.audio_focus, "One audible video at a time");
-        ui.checkbox(&mut s.random_start, "Random video starts");
+        ui.add(
+            Slider::new(&mut s.crossfade_ms, 0..=1500)
+                .step_by(50.)
+                .suffix(" ms")
+                .text("Crossfade"),
+        );
+        if ui
+            .checkbox(&mut s.smart_shuffle, "Smart shuffle")
+            .on_hover_text("Prefer unseen files, then those shown least recently.")
+            .changed()
+        {
+            self.upcoming = None;
+            self.pool.seen.clear();
+        }
         ui.checkbox(&mut s.hover, "Hold tile while hovering");
+        section(ui, "Media");
+        let filter = choice(ui, &mut s.filter, &[Kind::Mixed, Kind::Image, Kind::Video]);
+        ui.checkbox(&mut s.favourites, "Favourites only");
         ui.checkbox(&mut s.match_shape, "Prefer similar shapes");
+        section(ui, "Video and sound");
+        ui.checkbox(&mut s.video_loop, "Loop videos");
+        ui.checkbox(&mut s.random_start, "Random video starts");
+        ui.checkbox(&mut s.audio_focus, "One audible video at a time");
         ui.add(Slider::new(&mut s.limit, 0..=48).text("Video limit"));
         let mut target = s.target.is_some();
         if ui.checkbox(&mut target, "Set a video target").changed() {
-            s.target = target.then_some(1)
+            s.target = target.then_some(1);
         }
         if let Some(t) = &mut s.target {
             ui.add(Slider::new(t, 0..=48).text("Video target"));
+        }
+        section(ui, "Performance");
+        ui.checkbox(&mut s.preload, "Preload upcoming tiles");
+        ui.checkbox(&mut s.proxies, "Cache smaller videos for large grids")
+            .on_hover_text("Create silent playback copies. Audio comes from the original.");
+        if s.proxies {
+            ui.weak(self.proxies.status());
+        }
+        if !self.satellite {
+            ui.checkbox(&mut self.performance.visible, "Performance overlay (F3)");
         }
         if self.wall.settings.audio_focus
             && !before.settings.audio_focus
@@ -470,79 +387,17 @@ impl App {
                 "Pause all"
             },
         ) {
-            self.wall.paused ^= true
+            self.pause_grids(!self.wall.paused)
         }
         if self.satellite {
             return;
         }
-        if action(ui, "Toggle fullscreen") {
+        if ctx.viewport_id() == ViewportId::ROOT && action(ui, "Toggle fullscreen") {
             self.fullscreen ^= true;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen))
         }
-        ui.checkbox(&mut self.performance.visible, "Performance overlay (F3)");
-        section(ui, "Displays");
-        if action(ui, "Screen workspaces") {
+        if action(ui, "Set up screens") {
             self.tab = Panel::Screens;
-        }
-        if self.studio.live {
-            if action(ui, "Stop workspace outputs") {
-                self.stop_outputs();
-            }
-        } else {
-            if self.displays.mirror.is_some() || self.displays.waiting.is_some() {
-                if action(
-                    ui,
-                    if self.displays.waiting.is_some() {
-                        "Cancel Cast"
-                    } else {
-                        "Stop showing grid"
-                    },
-                ) {
-                    let r = self.displays.stop();
-                    self.note(r)
-                }
-            } else if cfg!(windows) && action(ui, "Cast") {
-                match crate::display::picker() {
-                    Ok(()) => {
-                        self.displays.extended = false;
-                        self.displays.waiting =
-                            Some((self.displays.screens.clone(), Instant::now()))
-                    }
-                    Err(e) => self.message = e.to_string(),
-                }
-            }
-            for (i, s) in self.displays.screens.clone().into_iter().enumerate() {
-                ui.label(format!("Display {}    {} × {}", i + 1, s.width, s.height));
-                ui.horizontal(|ui| {
-                    if ui.button("Move here").clicked() {
-                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-                        self.fullscreen = false;
-                        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(
-                            pos2(s.x as f32, s.y as f32) / ctx.pixels_per_point(),
-                        ))
-                    }
-                    if ui.button("New window").clicked() {
-                        let r = self.copy_window(&s.key);
-                        self.note(r)
-                    }
-                    let current = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| {
-                        Rect::from_min_size(
-                            pos2(s.x as f32, s.y as f32),
-                            vec2(s.width as f32, s.height as f32),
-                        )
-                        .contains(r.center() * ctx.pixels_per_point())
-                    });
-                    if ui
-                        .add_enabled(
-                            !current && self.displays.receiver.is_none(),
-                            Button::new("Show grid"),
-                        )
-                        .clicked()
-                    {
-                        self.displays.mirror = Some(s)
-                    }
-                });
-            }
         }
         section(ui, "Export");
         choice(ui, &mut self.output_width, &[1920, 2560, 3840]);
@@ -571,9 +426,202 @@ impl App {
         });
         Ok(())
     }
+    pub(super) fn single_display(&mut self, ui: &mut Ui, ctx: &Context) {
+        if self.displays.mirror.is_some() || self.displays.waiting.is_some() {
+            if action(
+                ui,
+                if self.displays.waiting.is_some() {
+                    "Cancel Cast"
+                } else {
+                    "Stop showing grid"
+                },
+            ) {
+                let r = self.displays.stop();
+                self.note(r)
+            }
+        } else if cfg!(windows) && action(ui, "Cast") {
+            match crate::display::picker() {
+                Ok(()) => {
+                    self.displays.extended = false;
+                    self.displays.waiting = Some((self.displays.screens.clone(), Instant::now()))
+                }
+                Err(e) => self.message = e.to_string(),
+            }
+        }
+        for (i, s) in self.displays.screens.clone().into_iter().enumerate() {
+            ui.label(format!("Display {}    {} × {}", i + 1, s.width, s.height));
+            ui.horizontal(|ui| {
+                if ui.button("Move here").clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                    self.fullscreen = false;
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(
+                        pos2(s.x as f32, s.y as f32) / ctx.pixels_per_point(),
+                    ))
+                }
+                if ui.button("New window").clicked() {
+                    let r = self.copy_window(&s.key);
+                    self.note(r)
+                }
+                let current = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| {
+                    Rect::from_min_size(
+                        pos2(s.x as f32, s.y as f32),
+                        vec2(s.width as f32, s.height as f32),
+                    )
+                    .contains(r.center() * ctx.pixels_per_point())
+                });
+                if ui
+                    .add_enabled(
+                        !current && self.displays.receiver.is_none(),
+                        Button::new("Show grid"),
+                    )
+                    .clicked()
+                {
+                    self.displays.mirror = Some(s)
+                }
+            });
+        }
+    }
+
+    pub(super) fn settings_window(&mut self, ctx: &Context) -> bool {
+        let mut open = true;
+        let output = ctx.viewport_id() != ViewportId::ROOT;
+        let width = (ctx.screen_rect().width() - 60.).clamp(280., 446.);
+        let height = (ctx.screen_rect().height() - 58.).max(200.);
+        Window::new("Settings")
+            .id(Id::new(("settings", ctx.viewport_id())))
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .movable(false)
+            .anchor(Align2::RIGHT_TOP, vec2(-12., 12.))
+            .fixed_size(vec2(width, height))
+            .frame(
+                Frame::window(&ctx.style())
+                    .fill(Color32::from_rgb(23, 28, 37))
+                    .inner_margin(16)
+                    .corner_radius(12),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                ui.spacing_mut().interact_size.y = 26.;
+                ui.spacing_mut().item_spacing = vec2(7., 7.);
+                ui.spacing_mut().slider_width = width * 0.49;
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(14.));
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(14.));
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Small, FontId::proportional(12.5));
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::from_rgb(43, 51, 66);
+                ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 73, 93);
+                ui.visuals_mut().selection.bg_fill = Color32::from_rgb(25, 106, 94);
+                ui.visuals_mut().override_text_color = Some(Color32::from_rgb(223, 230, 242));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Settings")
+                            .size(21.)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    if self.studio.live {
+                        ui.label(
+                            RichText::new("●  Live")
+                                .size(13.)
+                                .color(Color32::from_rgb(111, 227, 196)),
+                        );
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button("Close  ×")
+                            .on_hover_text("Hide settings (S)")
+                            .clicked()
+                        {
+                            open = false;
+                        }
+                        if !output && ui.button("Shortcuts").clicked() {
+                            self.guide = true;
+                        }
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Open folder…").clicked() {
+                        self.folder(false);
+                    }
+                    if ui
+                        .add_enabled(!self.history.undo.is_empty(), Button::new("Undo"))
+                        .clicked()
+                    {
+                        self.travel(false);
+                    }
+                    if ui
+                        .add_enabled(!self.history.redo.is_empty(), Button::new("Redo"))
+                        .clicked()
+                    {
+                        self.travel(true);
+                    }
+                    let locked = self.wall.tiles.iter().filter(|t| t.locked).count();
+                    ui.small(format!(
+                        "{} tiles  ·  {} locked",
+                        self.wall.tiles.len(),
+                        locked
+                    ));
+                });
+                ui.add_space(3.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    let button_width = ((width - 18.) / 5.).max(68.).floor();
+                    for (panel, label) in [
+                        (Panel::Layout, "Layout"),
+                        (Panel::Playback, "Playback"),
+                        (Panel::Screens, "Screens"),
+                        (Panel::Saved, "Saved"),
+                        (Panel::History, "History"),
+                    ] {
+                        let active = self.tab == panel;
+                        if ui
+                            .add_sized(
+                                [button_width, 33.],
+                                Button::new(label).corner_radius(6).selected(active),
+                            )
+                            .clicked()
+                        {
+                            self.tab = panel;
+                        }
+                    }
+                });
+                ui.separator();
+                let remaining = height - (ui.cursor().min.y - ui.min_rect().min.y);
+                ui.push_id((ctx.viewport_id(), self.tab), |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("settings-body")
+                        .max_height(remaining.max(95.))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width((width - 14.).min(ui.available_width()));
+                            match self.tab {
+                                Panel::Layout => self.layout_settings(ui),
+                                Panel::Playback => self.playback_settings(ui, ctx),
+                                Panel::History => self.display_history(ui),
+                                Panel::Saved => self.saved(ui),
+                                Panel::Screens => self.screens_panel(ui, ctx),
+                            }
+                            ui.add_space(4.);
+                        });
+                });
+            });
+        open
+    }
     pub(super) fn controls(&mut self, ctx: &Context) {
         if self.wall.tiles.is_empty() {
-            self.welcome(ctx)
+            if self.settings {
+                self.electron_picker(ctx);
+            } else {
+                self.welcome(ctx)
+            }
         } else {
             self.toolbar(ctx);
             if !self.settings && self.last_move.elapsed().as_secs() < 3 {
@@ -587,55 +635,8 @@ impl App {
                         }
                     });
             }
-            if self.settings {
-                let mut open = true;
-                Window::new("Settings")
-                    .open(&mut open)
-                    .default_width(345.)
-                    .anchor(Align2::RIGHT_TOP, vec2(-10., 10.))
-                    .max_height(ctx.screen_rect().height() - 60.)
-                    .vscroll(true)
-                    .show(ctx, |ui| {
-                        if action(ui, "Open media folder") {
-                            self.folder(false)
-                        }
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(!self.history.undo.is_empty(), Button::new("Undo"))
-                                .clicked()
-                            {
-                                self.travel(false)
-                            }
-                            if ui
-                                .add_enabled(!self.history.redo.is_empty(), Button::new("Redo"))
-                                .clicked()
-                            {
-                                self.travel(true)
-                            }
-                            if ui.button("Shortcuts").clicked() {
-                                self.guide = true
-                            }
-                        });
-                        choice(
-                            ui,
-                            &mut self.tab,
-                            &[
-                                Panel::Layout,
-                                Panel::Playback,
-                                Panel::History,
-                                Panel::Saved,
-                                Panel::Screens,
-                            ],
-                        );
-                        match self.tab {
-                            Panel::Layout => self.layout_settings(ui),
-                            Panel::Playback => self.playback_settings(ui, ctx),
-                            Panel::History => self.display_history(ui),
-                            Panel::Saved => self.saved(ui),
-                            Panel::Screens => self.screens_panel(ui, ctx),
-                        }
-                    });
-                self.settings &= open;
+            if self.settings && self.studio.panel.is_none() && !self.settings_window(ctx) {
+                self.settings = false;
             }
             if let Some(i) = self.menu.filter(|&i| i < self.wall.tiles.len()) {
                 let mut open = true;
@@ -686,7 +687,14 @@ impl App {
 }
 fn choice_fit(ui: &mut Ui, fit: &mut bool) {
     ui.horizontal(|ui| {
-        ui.selectable_value(fit, false, "Crop");
-        ui.selectable_value(fit, true, "Fit");
+        let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+        for (value, label) in [(false, "Crop  ·  Fill tile"), (true, "Fit  ·  Show all")] {
+            if ui
+                .add_sized([width, 32.], Button::new(label).selected(*fit == value))
+                .clicked()
+            {
+                *fit = value;
+            }
+        }
     });
 }

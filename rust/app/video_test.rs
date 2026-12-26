@@ -25,9 +25,48 @@ impl eframe::App for Check {
         ctx.request_repaint_after(Duration::from_millis(12));
         self.app.tick_outputs(ctx, 0.016, frame);
         self.app.tick_frame(ctx, 0.016, Some(frame));
+        if self.phase == 13 && self.settled == 4 {
+            self.app.tab = Panel::Layout;
+            ctx.input_mut(|i| i.events.push(super::panel_test::key(egui::Key::S)));
+        }
         self.app.canvas(ctx);
         self.app.mirror(ctx);
         self.app.show_outputs(ctx);
+        if self.phase == 14 {
+            if self.app.players.len() != 3 || self.app.players.values().any(|p| p.frames() < 2) {
+                return;
+            }
+            for (i, degrees) in [90, 180, 270].into_iter().enumerate() {
+                let player = &self.app.players[&i];
+                let view = player.view().unwrap();
+                let img = view.pixels();
+                let (w, h) = img.dimensions();
+                let a = img[(w / 4, h / 4)];
+                let b = img[(w * 3 / 4, h * 3 / 4)];
+                println!(
+                    "Rotation {degrees}, native {}, dimensions {w}x{h}, first {a:?}, last {b:?}",
+                    player.native()
+                );
+                assert!(player.native());
+                // Surface size follows the tile. The display aspect and both
+                // axes of the colour pattern must survive adaptive resizing.
+                let expected = if degrees == 180 { 16. / 9. } else { 9. / 16. };
+                assert!((view.aspect() - expected).abs() <= 1. / h as f32);
+                let c = img[(3 * w / 4, h / 4)];
+                let d = img[(w / 4, 3 * h / 4)];
+                let red = |p: image::Rgba<u8>| p[0] > 200 && p[2] < 30;
+                let blue = |p: image::Rgba<u8>| p[2] > 200 && p[0] < 30;
+                assert!(match degrees {
+                    90 => blue(a) && blue(c) && red(d) && red(b),
+                    180 => blue(a) && red(c) && blue(d) && red(b),
+                    _ => red(a) && red(c) && blue(d) && blue(b),
+                });
+            }
+            self.done.set(true);
+            self.phase = 15;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let Some(player) = self.app.players.get(&0) else {
             return;
         };
@@ -247,12 +286,36 @@ impl eframe::App for Check {
                     self.phase = 13;
                     self.settled = 0;
                 } else {
+                    if self.settled == 5 {
+                        assert!(
+                            self.app.studio.panel.is_some(),
+                            "S did not open settings on the span"
+                        );
+                        self.hidden_frames = player.frames();
+                    }
+                    if self.settled < 11 || player.frames() == self.hidden_frames {
+                        return;
+                    }
+                    assert!(self.app.studio.live && self.app.studio.panel.is_some());
                     println!(
-                        "Span bounds confirmed across {} displays",
+                        "Span bounds confirmed across {} displays. Video advanced with Settings open.",
                         self.app.studio.roles.len()
                     );
                     self.app.stop_outputs();
-                    self.phase = 14;
+                    if let Some(folder) = std::env::var_os("MULTI_DISPLAY_TEST_ORIENTATION") {
+                        self.app.wall.grid(3, self.app.viewport);
+                        self.app.wall.settings.play = Play::Static;
+                        for (t, degrees) in self.app.wall.tiles.iter_mut().zip([90, 180, 270]) {
+                            t.set(
+                                Some(PathBuf::from(&folder).join(format!("rotate{degrees}.mp4"))),
+                                false,
+                            );
+                            t.locked = true;
+                        }
+                        self.phase = 14;
+                        return;
+                    }
+                    self.phase = 15;
                     self.done.set(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }

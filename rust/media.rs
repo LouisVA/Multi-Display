@@ -5,7 +5,7 @@ use crate::{
 };
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use image::RgbaImage;
+use image::{ImageDecoder, ImageReader, RgbaImage, metadata::Orientation};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -47,6 +47,8 @@ pub struct Info {
     pub width: u32,
     pub height: u32,
     pub duration: f32,
+    // Missing in pre-orientation dimension caches. Reprobe those entries.
+    pub(crate) rotation: i16,
     pub(crate) stamp: (u64, u64),
 }
 impl Info {
@@ -86,10 +88,32 @@ fn timed(mut child: Child) -> io::Result<Vec<u8>> {
         .map_err(|_| io::Error::other("Decoder stopped"))?
 }
 
+fn image_info(p: &Path) -> Option<(u32, u32)> {
+    let mut decoder = ImageReader::open(p).ok()?.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    Some(match decoder.orientation().ok() {
+        Some(
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH,
+        ) => (h, w),
+        _ => (w, h),
+    })
+}
+
+fn oriented_image(p: &Path) -> Option<image::DynamicImage> {
+    let mut decoder = ImageReader::open(p).ok()?.into_decoder().ok()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
+    Some(image)
+}
+
 pub(crate) fn probe(p: &Path) -> Option<Info> {
     let stamp = stamp(p)?;
-    let (width, height, duration) = if let Ok((w, h)) = image::image_dimensions(p) {
-        (w, h, 0.)
+    let (width, height, duration, rotation) = if let Some((w, h)) = image_info(p) {
+        (w, h, 0., 0)
     } else {
         let b = timed(
             tool("ffprobe")
@@ -99,7 +123,7 @@ pub(crate) fn probe(p: &Path) -> Option<Info> {
                     "-select_streams",
                     "v:0",
                     "-show_entries",
-                    "stream=width,height:format=duration",
+                    "stream=width,height:stream_side_data=rotation:stream_tags=rotate:format=duration",
                     "-of",
                     "json",
                 ])
@@ -110,19 +134,33 @@ pub(crate) fn probe(p: &Path) -> Option<Info> {
         .ok()?;
         let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
         let s = &v["streams"][0];
+        let rotation = s["side_data_list"]
+            .as_array()
+            .and_then(|list| list.iter().find_map(|data| data["rotation"].as_i64()))
+            .or_else(|| s["tags"]["rotate"].as_str()?.parse().ok())
+            .unwrap_or(0)
+            .rem_euclid(360) as i16;
+        // FFmpeg autorotates before the scale filter. Size the output surface
+        // in displayed coordinates so the filter cannot stretch a portrait.
+        let (mut width, mut height) = (s["width"].as_u64()? as u32, s["height"].as_u64()? as u32);
+        if matches!(rotation, 90 | 270) {
+            std::mem::swap(&mut width, &mut height);
+        }
         (
-            s["width"].as_u64()? as u32,
-            s["height"].as_u64()? as u32,
+            width,
+            height,
             v["format"]["duration"]
                 .as_str()
                 .and_then(|d| d.parse().ok())
                 .unwrap_or(0.),
+            rotation,
         )
     };
     (width > 0 && height > 0).then_some(Info {
         width,
         height,
         duration,
+        rotation,
         stamp,
     })
 }
@@ -187,7 +225,7 @@ fn decoder(
 fn picture(p: &Path, info: Info, limit: u32) -> Option<RgbaImage> {
     let (w, h) = scaled(info, limit);
     if kind(p) == Some(Kind::Image)
-        && let Ok(img) = image::open(p)
+        && let Some(img) = oriented_image(p)
     {
         return Some(if img.width() > limit || img.height() > limit {
             img.thumbnail(w, h).to_rgba8()
@@ -420,6 +458,70 @@ impl Library {
 }
 
 struct Process(Child);
+
+#[test]
+fn exif_rotation_is_applied_before_measuring_and_scaling() {
+    use image::ImageEncoder;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("turn.jpg");
+    let img = image::RgbImage::from_fn(160, 80, |x, _| {
+        if x < 80 {
+            image::Rgb([250, 0, 0])
+        } else {
+            image::Rgb([0, 0, 250])
+        }
+    });
+    let mut enc = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&path).unwrap());
+    let exif = vec![
+        73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    enc.set_exif_metadata(exif).unwrap();
+    enc.encode_image(&img).unwrap();
+    drop(enc);
+    let info = probe(&path).unwrap();
+    assert_eq!((info.width, info.height), (80, 160));
+    let pic = picture(&path, info, 100).unwrap();
+    assert_eq!(pic.dimensions(), (50, 100));
+    assert!(pic[(25, 5)][2] > 200 && pic[(25, 95)][0] > 200);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rotated_video_and_poster_have_same_orientation() {
+    let Some(dir) = std::env::var_os("MULTI_DISPLAY_TEST_ORIENTATION") else {
+        return;
+    };
+    for angle in [90, 180, 270] {
+        let p = PathBuf::from(&dir).join(format!("rotate{angle}.mp4"));
+        let info = probe(&p).unwrap();
+        let dims = if angle == 180 { (320, 180) } else { (180, 320) };
+        assert_eq!((info.width, info.height), dims);
+        let poster = picture(&p, info, POSTER).unwrap();
+        let ctx = Context::default();
+        let mut player = Player::software(&p, info, 320, 0., false).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while player.frames() == 0 {
+            assert!(Instant::now() < deadline);
+            player
+                .update(&ctx, &mut Playback::default(), false, 0.02)
+                .unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let frame = player.view().unwrap().pixels();
+        for pic in [&poster, frame.as_ref()] {
+            assert_eq!(pic.dimensions(), dims);
+            let (w, h) = dims;
+            for (x, y) in [(5, 5), (w - 5, 5), (5, h - 5), (w - 5, h - 5)] {
+                let red = match angle {
+                    90 => y > h / 2,
+                    180 => x > w / 2,
+                    _ => y < h / 2,
+                };
+                assert!(pic[(x, y)][if red { 0 } else { 2 }] > 200);
+            }
+        }
+    }
+}
 
 #[cfg(all(test, windows))]
 #[test]

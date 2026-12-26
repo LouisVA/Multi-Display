@@ -37,7 +37,7 @@ fn mirror_uses_output_scale_for_size_and_desktop_offset() {
     assert_eq!(output.size(), vec2(1536., 864.));
 }
 
-fn frame(a: Bounds, rect: Rect, gap: f32) -> Rect {
+pub(super) fn frame(a: Bounds, rect: Rect, gap: f32) -> Rect {
     let v = rect.size() + Vec2::splat(gap);
     Rect::from_min_max(
         rect.min + vec2(a.left * v.x, a.top * v.y),
@@ -139,13 +139,13 @@ impl App {
             }
         }
     }
-    pub(super) fn mirror(&self, ctx: &Context) {
-        if let Some(s) = &self.displays.mirror {
-            self.output_window(ctx, s, None);
+    pub(super) fn mirror(&mut self, ctx: &Context) {
+        if let Some(s) = self.displays.mirror.clone() {
+            self.output_window(ctx, &s, None);
         }
     }
     pub(super) fn output_window(
-        &self,
+        &mut self,
         ctx: &Context,
         s: &crate::display::Screen,
         source: Option<&crate::workspace::Output>,
@@ -172,8 +172,14 @@ impl App {
             .with_position(target.min)
             .with_inner_size(target.size())
             .with_fullscreen(true);
+        // Native file pickers and confirmation dialogs must be visible while
+        // editing on an output that covers the controller.
         let view = if source.is_some() {
-            view.with_window_level(WindowLevel::AlwaysOnTop)
+            view.with_window_level(if self.studio.panel.is_none() {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            })
         } else {
             view
         };
@@ -195,17 +201,104 @@ impl App {
                     pos2(o.origin[0], o.origin[1]) / scale,
                     vec2(o.size[0], o.size[1]) / scale,
                 );
-                self.draw_region(other, true, screen, self.wall.settings.gap / scale);
-                stop = other.input(|i| {
-                    i.viewport().close_requested()
-                        || i.key_pressed(Key::Escape)
-                        || i.pointer.button_double_clicked(PointerButton::Primary)
-                });
+                let source = self.studio.grids.get(&s.key).map_or(&*self, Box::as_ref);
+                source.draw_region(other, true, screen, source.wall.settings.gap / scale);
+                stop = self.output_controls(other, id);
             } else {
                 self.draw(other, true)
             }
         });
         stop
+    }
+    fn covering_output(&self, ctx: &Context) -> Option<ViewportId> {
+        if !self.studio.live {
+            return None;
+        }
+        let scale = ctx.pixels_per_point();
+        let center = ctx
+            .input(|i| i.viewport().outer_rect)
+            .map(|r| r.center() * scale)
+            .unwrap_or_default();
+        self.studio
+            .outputs
+            .iter()
+            .find(|o| output_rect(&o.screen, 1.).contains(center))
+            .map(|o| ViewportId::from_hash_of(&o.screen.key))
+    }
+    fn toggle_panel(&mut self, ctx: &Context, id: ViewportId) {
+        self.studio.panel = if self.studio.panel == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        self.studio.motion = None;
+        self.menu = None;
+        if self.studio.panel.is_some() && ctx.viewport_id() != id {
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    pub(super) fn output_controls(&mut self, ctx: &Context, id: ViewportId) -> bool {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            return true;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return self.studio.panel.take().is_none();
+        }
+        if !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(Key::S)) {
+                self.toggle_panel(ctx, id);
+            }
+            if ctx.input(|i| i.key_pressed(Key::Space)) {
+                self.pause_grids(!self.wall.paused);
+            }
+        }
+        if self.studio.panel == Some(id) {
+            if !self.settings_window(ctx) {
+                self.studio.panel = None;
+            }
+            if !self.message.is_empty() {
+                Overlay::new(Id::new(("output-note", id)))
+                    .anchor(Align2::CENTER_BOTTOM, vec2(0., -15.))
+                    .show(ctx, |ui| {
+                        Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(&self.message);
+                                if ui.small_button("Dismiss").clicked() {
+                                    self.message.clear();
+                                }
+                            });
+                        });
+                    });
+            }
+        } else {
+            if ctx.input(|i| i.pointer.delta() != Vec2::ZERO && i.pointer.hover_pos().is_some()) {
+                self.studio.motion = Some((id, Instant::now()));
+            }
+            if self
+                .studio
+                .motion
+                .is_some_and(|(on, at)| on == id && at.elapsed().as_secs() < 3)
+            {
+                Overlay::new(Id::new(("output-settings", id)))
+                    .anchor(Align2::RIGHT_TOP, vec2(-14., 14.))
+                    .movable(false)
+                    .show(ctx, |ui| {
+                        let response = ui.add_sized([128., 36.], Button::new("⚙  Settings   S"));
+                        if response.hovered() {
+                            self.studio.motion = Some((id, Instant::now()));
+                        }
+                        if response.clicked() {
+                            self.toggle_panel(ctx, id);
+                        }
+                    });
+            }
+        }
+        if ctx.input(|i| !i.events.is_empty()) {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        !ctx.is_pointer_over_area()
+            && ctx.input(|i| i.pointer.button_double_clicked(PointerButton::Primary))
     }
     fn toggle_lock(&mut self, i: usize) {
         self.edit();
@@ -259,6 +352,9 @@ impl App {
             self.performance.visible ^= true;
         }
         if key(Key::Escape) {
+            if self.studio.panel.take().is_some() {
+                return;
+            }
             if self.studio.live {
                 self.stop_outputs();
                 self.settings = true;
@@ -273,8 +369,12 @@ impl App {
         if ctx.wants_keyboard_input() {
             return;
         }
-        if key(Key::S) {
-            self.settings ^= true;
+        if key(Key::S) && !self.wall.tiles.is_empty() {
+            if let Some(id) = self.covering_output(ctx) {
+                self.toggle_panel(ctx, id);
+            } else {
+                self.settings ^= true;
+            }
             self.menu = None
         }
         if key(Key::F) {
@@ -288,7 +388,11 @@ impl App {
             return;
         }
         if key(Key::Space) {
-            self.wall.paused ^= true
+            if self.studio.live {
+                self.pause_grids(!self.wall.paused);
+            } else {
+                self.wall.paused ^= true;
+            }
         }
         if ctx.input(|i| i.modifiers.command) {
             if key(Key::Z) {

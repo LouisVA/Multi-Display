@@ -338,6 +338,7 @@ fn store_concurrency_and_corruption() {
     std::thread::scope(|s| {
         for id in 0..8 {
             let p = Preset {
+                dates: Default::default(),
                 id,
                 name: id.to_string(),
                 kind: Save::Exact,

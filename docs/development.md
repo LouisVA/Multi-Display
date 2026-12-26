@@ -47,6 +47,9 @@ The npm commands are convenience scripts. The application does not load JavaScri
 - `rust/app/screens.rs` runs each separate grid with its own players, worker pool and playback limits. Mirror and Span reuse the main grid's media. The control window advances the shared rotation timer once per update. It passes the same deadline to each grid. File loading and individual video playback can still differ between grids.
 - `startup.json` holds the optional workspace name. The benchmark and copied windows skip this setting. Normal launches validate the workspace before opening output windows. A missing display leaves the workspace open for reassignment.
 - `rust/store.rs` scans sources and saves files with a temporary file and atomic replacement. A file lock serializes changes from multiple windows. `rust/legacy.rs` reads version 1 layout files without writing to the original location.
+- Native layouts record creation and update times in UTC milliseconds. An older Rust copy can recover missing dates from an Electron record with the same ID. The list shows local time and uses the update time when available.
+- The Electron browser reads the original preset and template lists on demand. Some early layouts contain pins without a source folder. The browser uses a parent folder only if its normalized path matches the stored folder hash. A missing folder can be mapped to a new location in `electron-folders.json` in the Rust data directory. Keys are original absolute paths and values are replacement absolute paths. An optional `electron-session.json` in that directory uses the Electron version 1 preset list format. It holds a separate snapshot. The application never opens the Electron browser database.
+- Image dimensions and decoded pixels use the image orientation. FFprobe reports video rotation before Windows or FFmpeg decodes the frame. The app swaps the output dimensions for a quarter turn and lets the decoder handle the pixel rotation. Old dimension caches without rotation data are rebuilt.
 
 ## Verification
 
@@ -73,6 +76,17 @@ cargo test --release --locked -- --include-ignored
 The optional tests also stop a real FFmpeg reader, check the video preview and switch between an original and its proxy. The commands assume you copied the packaged `ffmpeg` folder into `target\release`. The proxy test needs the bundled `libopenh264` encoder.
 
 Set `MULTI_DISPLAY_TEST_MIRROR=1` before the opt-in GPU test to verify each extended display in turn. The test checks the actual output position and size in physical pixels for five consecutive updates. At least one extended display must be available.
+
+To check rotated videos, create the following files with the same test encoder before running the tests. The FFmpeg test checks the poster and software playback. The Windows test checks the four corners and proportions of each video after the span test. The tests use synthetic colours and never open personal media.
+
+```powershell
+ffmpeg -v error -f lavfi -i "color=red:s=320x180:r=15,drawbox=x=160:y=0:w=160:h=180:color=blue:t=fill" -c:v libx264 -pix_fmt yuv420p -t 3 -an out/landscape.mp4
+foreach ($angle in 90, 180, 270) {
+    ffmpeg -v error -i out/landscape.mp4 -c copy -metadata:s:v:0 rotate=$angle "out/rotate$angle.mp4"
+}
+$env:MULTI_DISPLAY_TEST_ORIENTATION = (Resolve-Path out).Path
+$env:MULTI_DISPLAY_TEST_MIRROR = '1'
+```
 
 Set `MULTI_DISPLAY_TRACE_PLAYBACK=1` and redirect standard error to record tile counts, video positions, loop counts, surface sizes, suspension, dropped frames and cumulative frame transfers. The native flag identifies the Windows playback path. Use the Windows GPU engine counters to confirm hardware decoding. A transfer count measures frames ready for drawing. It cannot confirm what the display physically presented.
 
