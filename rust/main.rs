@@ -14,6 +14,7 @@ mod performance;
 mod proxy;
 mod store;
 mod wall;
+mod workspace;
 use app::App;
 use eframe::egui;
 fn main() -> eframe::Result {

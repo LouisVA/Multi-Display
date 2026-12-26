@@ -94,3 +94,5 @@ The original launcher used Electron to inject scripts into browser windows. An e
 The editing checks also cover split, crop history, template scope, playback settings, sound focus, favourites, ignored files, PNG and WebM. Results go to `out/benchmark-results.json`. The launcher allows 32 MiB for fixtures and requires a further 10 GiB of free space. It uses deterministic checks and performance limits. There are no model calls.
 
 The native checks cover a different interface. They do not reproduce every assertion from the archived [Electron tests](../tests/electron-reference/). Some checks call the Rust model directly. Use a real Windows desktop to verify file dialogs, Explorer gestures, audible playback, mixed display scaling and wireless pairing. A simulated receiver cannot verify the physical connection.
+
+The optional Windows playback test with `MULTI_DISPLAY_TEST_MIRROR=1` also loads an independent image grid on an extended display. It checks the physical bounds of the output windows before and after switching to a span. It briefly covers all screens. The offline tests simulate additional monitors, negative coordinates, cloned screens and display changes.

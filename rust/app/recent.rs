@@ -21,7 +21,10 @@ impl App {
     pub(super) fn track_displayed(&mut self) {
         self.recent.displayed.resize(self.wall.tiles.len(), None);
         for (i, tile) in self.wall.tiles.iter().enumerate() {
-            if self.spot.is_some_and(|spot| spot != i) && self.displays.mirror.is_none() {
+            if self.spot.is_some_and(|spot| spot != i)
+                && self.displays.mirror.is_none()
+                && self.output_size.is_none()
+            {
                 continue;
             }
             let Some(path) = &tile.file else {

@@ -55,6 +55,26 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 
 **Settings → History** shows up to 100 distinct files from this grid, most recent first. Select a destination tile before you select a file. Use **Ctrl+Z** to undo the assignment. **Clear** empties the list and keeps the grid unchanged. Each window keeps its own list in memory. Opening another grid or closing the window clears the list.
 
+## Set up multiple screens
+
+1. Select **Extend** in Windows display settings.
+2. Open a media folder in Multi-Display.
+3. Go to **Settings → Screens**.
+4. Choose a role for each display. Use the resolution and desktop coordinates to identify it. The primary display starts at (0, 0).
+5. Enter a name and select **Save workspace**.
+6. Select **Start outputs**.
+
+| Role | What appears on the screen |
+| --- | --- |
+| Off | No output window. Use this screen for the controls. |
+| Mirror | The main grid without controls. |
+| Separate | A copy of the main grid with sound muted. Use **Choose media folder**, **Grid and folders** and **Playback** to change it independently. |
+| Span | One part of the main grid. Select at least two screens. Windows display positions determine the visible areas. |
+
+Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** to control all grids. Press **Esc** or double-click an output to stop the workspace. This also works when the output covers the controls.
+
+Select **Open a workspace** on the welcome screen or in **Screens** to restore your saved grids. If a display disconnects or moves, the app stops the outputs. Reconnect the display or move its assignment to a free screen. Select **Update workspace** to save changes.
+
 ## Playback and output
 
 Use **Settings → Playback → Crossfade** to blend photos, GIFs and videos during rotation, shuffle and browsing. The default is 400 milliseconds. Set it to 0 for an immediate change or increase it to 1,500 milliseconds for a slower fade.

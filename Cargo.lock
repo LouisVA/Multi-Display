@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "multi-display"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "crossbeam-channel",
  "dirs",

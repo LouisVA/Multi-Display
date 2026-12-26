@@ -23,9 +23,11 @@ impl eframe::App for Check {
             self.phase
         );
         ctx.request_repaint_after(Duration::from_millis(12));
+        self.app.tick_outputs(ctx, 0.016, frame);
         self.app.tick_frame(ctx, 0.016, Some(frame));
         self.app.canvas(ctx);
         self.app.mirror(ctx);
+        self.app.show_outputs(ctx);
         let Some(player) = self.app.players.get(&0) else {
             return;
         };
@@ -181,6 +183,75 @@ impl eframe::App for Check {
                     assert!(resumed.native());
                     assert!(resumed.position > 0.);
                     println!("Windows playback resumed after the crossfade");
+                    if std::env::var_os("MULTI_DISPLAY_TEST_MIRROR").is_some() {
+                        self.app.displays.mirror = None;
+                        self.app.displays.screens = crate::display::screens().unwrap();
+                        let key = self
+                            .app
+                            .displays
+                            .screens
+                            .iter()
+                            .find(|s| (s.x, s.y) != (0, 0))
+                            .unwrap()
+                            .key
+                            .clone();
+                        self.app.assign(&key, crate::workspace::Role::Separate);
+                        let grid = self.app.studio.grids.get_mut(&key).unwrap();
+                        grid.wall.grid(1, grid.viewport);
+                        grid.wall.tiles[0].locked = true;
+                        grid.wall.tiles[0].file = Some(self.app.store.0.join("red.png"));
+                        self.app.start_outputs().unwrap();
+                        self.phase = 12;
+                        return;
+                    }
+                    self.done.set(true);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            12 | 13 => {
+                let ready = self
+                    .app
+                    .displays
+                    .screens
+                    .iter()
+                    .filter(|s| self.app.studio.roles.contains_key(&s.key))
+                    .all(|s| {
+                        let id = egui::ViewportId::from_hash_of(&s.key);
+                        let zoom = ctx.zoom_factor();
+                        ctx.input(|i| {
+                            let info = i.raw.viewports.get(&id)?;
+                            Some(info.outer_rect? * (info.native_pixels_per_point? * zoom))
+                        })
+                        .is_some_and(|r| {
+                            r.min.x.round() as i32 == s.x
+                                && r.min.y.round() as i32 == s.y
+                                && r.width().round() as u32 == s.width
+                                && r.height().round() as u32 == s.height
+                        })
+                    });
+                self.settled = if ready { self.settled + 1 } else { 0 };
+                if self.settled < 5 {
+                    return;
+                }
+                if self.phase == 12 {
+                    let grid = self.app.studio.grids.values().next().unwrap();
+                    if grid.picture(0).is_none() {
+                        return;
+                    }
+                    println!("Separate grid loaded on the extended display");
+                    self.app.stop_outputs();
+                    for s in self.app.displays.screens.clone() {
+                        self.app.assign(&s.key, crate::workspace::Role::Span);
+                    }
+                    self.app.start_outputs().unwrap();
+                    self.phase = 13;
+                    self.settled = 0;
+                } else {
+                    println!(
+                        "Span bounds confirmed across {} displays",
+                        self.app.studio.roles.len()
+                    );
+                    self.app.stop_outputs();
                     self.done.set(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
