@@ -3,6 +3,95 @@ use serde_json::Value;
 use std::sync::atomic::AtomicBool;
 
 #[test]
+fn preload_does_not_consume_history_or_shuffle() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let red = dir.path().join("red.png");
+    let green = dir.path().join("green.png");
+    for (p, colour) in [(&red, [255, 0, 0, 255]), (&green, [0, 255, 0, 255])] {
+        image::RgbaImage::from_pixel(8, 8, image::Rgba(colour))
+            .save(p)
+            .unwrap();
+    }
+    let mut app = crate::App::new(dir.path().into(), false);
+    app.wall.grid(1, app.viewport);
+    app.wall.tiles[0].file = Some(red.clone());
+    app.wall.tiles[0].elapsed = 9.;
+    app.pool.replace(vec![red.clone(), green.clone()]);
+    let ctx = eframe::egui::Context::default();
+    app.wall.tiles[0].locked = true;
+    app.tick(&ctx, 0.);
+    assert!(!app.library.pending.iter().any(|(p, _)| p == &green));
+    app.wall.tiles[0].locked = false;
+    app.wall.settings.preload = false;
+    app.tick(&ctx, 0.);
+    assert!(!app.library.pending.iter().any(|(p, _)| p == &green));
+    app.wall.settings.preload = true;
+    let until = Instant::now() + Duration::from_secs(3);
+    while app.library.pictures.len() < 2 {
+        app.tick(&ctx, 0.);
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(app.pool.seen.is_empty());
+    assert!(app.wall.tiles[0].back.is_empty());
+    assert_eq!(app.wall.tiles[0].file.as_ref(), Some(&red));
+    app.tick(&ctx, 1.1);
+    assert_eq!(app.wall.tiles[0].file.as_ref(), Some(&green));
+    assert_eq!(app.wall.tiles[0].back.front(), Some(&red));
+    assert_eq!(app.pool.seen.len(), 1);
+    assert_eq!(
+        app.picture(0).unwrap().pixels().get_pixel(0, 0).0,
+        [0, 255, 0, 255]
+    );
+}
+
+#[test]
+fn previous_settings_load_with_playback_defaults() {
+    let mut json = serde_json::to_value(Settings::default()).unwrap();
+    for key in ["proxies", "preload"] {
+        json.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(
+        serde_json::from_value::<Settings>(json).unwrap(),
+        Settings::default()
+    );
+}
+
+#[test]
+#[ignore = "Requires bundled FFmpeg and MULTI_DISPLAY_TEST_MP4"]
+fn video_poster_bridges_rotation_until_first_frame() {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = crate::App::new(dir.path().into(), false);
+    let image = dir.path().join("first.png");
+    image::RgbaImage::new(8, 8).save(&image).unwrap();
+    let video = std::path::PathBuf::from(std::env::var_os("MULTI_DISPLAY_TEST_MP4").unwrap());
+    app.wall.grid(1, app.viewport);
+    app.wall.tiles[0].file = Some(image);
+    app.wall.tiles[0].elapsed = 9.;
+    app.pool.replace(vec![video.clone()]);
+    let ctx = eframe::egui::Context::default();
+    let until = Instant::now() + Duration::from_secs(8);
+    let poster = (video, crate::media::POSTER);
+    while !app.library.pictures.contains_key(&poster) {
+        app.tick(&ctx, 0.);
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.players.is_empty());
+    app.tick(&ctx, 1.1);
+    assert_eq!(app.picture(0).unwrap().pixels().width(), 480);
+    while app.library.pictures.contains_key(&poster) {
+        app.tick(&ctx, 0.01);
+        assert!(Instant::now() < until);
+        assert!(app.picture(0).is_some());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.players[&0].frames() > 0);
+}
+
+#[test]
 fn paused_gif_and_exports_share_the_displayed_frame() {
     use image::{
         Delay, Frame, Rgba, RgbaImage,

@@ -11,6 +11,7 @@ mod legacy;
 mod media;
 mod output;
 mod performance;
+mod proxy;
 mod store;
 mod wall;
 use app::App;

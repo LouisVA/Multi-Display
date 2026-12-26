@@ -21,7 +21,13 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn show(&mut self, ctx: &egui::Context, players: &HashMap<usize, Player>, hz: f64) {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        players: &HashMap<usize, Player>,
+        hz: f64,
+        encoder: Option<u32>,
+    ) {
         let adapt = players
             .values()
             .filter(|p| p.native() && !p.suspended)
@@ -84,7 +90,7 @@ impl Overlay {
             #[cfg(windows)]
             self.sampler
                 .get_or_insert_with(win::Sampler::start)
-                .sample(players);
+                .sample(players, encoder);
         }
         #[cfg(windows)]
         if let Some((text, load)) = self
@@ -107,6 +113,7 @@ impl Overlay {
         let mut native = 0;
         let mut soft = 0;
         let mut hidden = 0;
+        let mut copies = 0;
         for player in players.values() {
             if player.suspended {
                 hidden += 1;
@@ -114,6 +121,7 @@ impl Overlay {
                 native += 1;
             } else {
                 soft += 1;
+                copies += usize::from(player.using_copy());
             }
         }
         let limited = players
@@ -152,6 +160,14 @@ impl Overlay {
                                 ("FPS", self.rates.clone()),
                                 ("Decoders", format!("{native} D3D11   {soft} FFmpeg")),
                                 (
+                                    "Video copies",
+                                    if encoder.is_some() {
+                                        format!("{copies} active   Creating…")
+                                    } else {
+                                        format!("{copies} active")
+                                    },
+                                ),
+                                (
                                     "Grid scale",
                                     format!(
                                         "{}%   {limited} at 15 fps max",
@@ -186,9 +202,10 @@ mod win {
         pub latest: Receiver<(String, Option<f64>)>,
     }
     impl Sampler {
-        pub fn sample(&self, players: &HashMap<usize, Player>) {
+        pub fn sample(&self, players: &HashMap<usize, Player>, encoder: Option<u32>) {
             let ids = std::iter::once(std::process::id())
                 .chain(players.values().flat_map(Player::children))
+                .chain(encoder)
                 .collect();
             let _ = self.ids.try_send(ids);
         }
