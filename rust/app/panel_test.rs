@@ -29,12 +29,18 @@ fn draw(app: &mut App, ctx: &Context, id: ViewportId, events: Vec<Event>) -> Vec
     };
     input.viewports.entry(id).or_default();
     let output = ctx.run(input, |ctx| {
-        if id == ViewportId::ROOT {
-            assert!(app.settings_window(ctx));
+        let stop = if id != ViewportId::ROOT {
+            app.output_controls(ctx, id)
+        } else if app.studio.live {
+            app.live_controls(ctx, id)
         } else {
-            assert!(!app.output_controls(ctx, id));
-            app.finish_pair_change(ctx);
+            assert_eq!(app.settings_window(ctx), None);
+            false
+        };
+        if stop {
+            app.return_to_screens(ctx);
         }
+        app.finish_pair_change(ctx);
     });
     let mut labels = vec![];
     fn record(s: &egui::Shape, labels: &mut Vec<(String, Pos2)>) {
@@ -71,6 +77,135 @@ pub(super) fn click(app: &mut App, ctx: &Context, id: ViewportId, text: &str) {
         vec![Event::PointerMoved(pos), pointer(pos, true)],
     );
     draw(app, ctx, id, vec![pointer(pos, false)]);
+}
+
+#[test]
+fn stop_is_pinned_above_every_tab_and_keeps_both_grids() {
+    use crate::workspace::screen;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new(temp.path().into(), false);
+    app.wall.grid(8, app.viewport);
+    app.displays.screens = vec![screen("a", 0, 0), screen("b", 1920, -97)];
+    app.choose_pair(super::targets::Pair::Different);
+    let second = app.studio.grids.get_mut("b").unwrap();
+    second.wall.grid(4, second.viewport);
+    second.wall.settings.fit = true;
+    let primary = app.wall.clone();
+    let right = app.studio.grids["b"].wall.clone();
+    for (i, label) in ["Layout", "Playback", "Saved", "History", "Screens"]
+        .iter()
+        .enumerate()
+    {
+        let ctx = Context::default();
+        let id = ViewportId::from_hash_of(if i % 2 == 0 { "a" } else { "b" });
+        app.start_outputs().unwrap();
+        draw(&mut app, &ctx, id, vec![key(Key::S)]);
+        click(&mut app, &ctx, id, label);
+        let labels = draw(&mut app, &ctx, id, vec![]);
+        let positions: Vec<_> = labels.iter().filter(|(t, _)| t == "Stop outputs").collect();
+        assert_eq!(positions.len(), 1);
+        assert!(positions[0].1.y < 70.);
+        assert!(labels.iter().any(|(t, _)| t == "Hide settings"));
+        click(&mut app, &ctx, id, "Stop outputs");
+        assert!(!app.studio.live && app.settings);
+        assert_eq!(app.tab, Panel::Screens);
+        assert!(app.studio.outputs.is_empty() && app.studio.panel.is_none());
+        assert_eq!(app.wall, primary);
+        assert_eq!(app.studio.grids["b"].wall, right);
+    }
+}
+
+#[test]
+fn exit_controls_appear_at_start_and_return_on_pointer_movement() {
+    use crate::workspace::screen;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new(temp.path().into(), false);
+    app.wall.grid(4, app.viewport);
+    app.displays.screens = vec![screen("a", 0, 0), screen("b", 1920, -97)];
+    app.choose_pair(super::targets::Pair::Span);
+    app.start_outputs().unwrap();
+    let ctx = Context::default();
+    for key in ["a", "b"] {
+        let id = ViewportId::from_hash_of(key);
+        draw(&mut app, &ctx, id, vec![]);
+        let labels = draw(&mut app, &ctx, id, vec![]);
+        for expected in ["Settings", "S", "Stop outputs", "Esc"] {
+            assert!(labels.iter().any(|(s, _)| s == expected), "{labels:?}");
+        }
+    }
+    let right = ViewportId::from_hash_of("b");
+    app.studio.started = Some(Instant::now() - std::time::Duration::from_secs(5));
+    let idle = draw(&mut app, &ctx, right, vec![]);
+    assert!(!idle.iter().any(|(s, _)| s == "Stop outputs"));
+    draw(
+        &mut app,
+        &ctx,
+        right,
+        vec![Event::PointerMoved(Pos2::new(500., 250.))],
+    );
+    click(&mut app, &ctx, right, "Stop outputs");
+    assert!(!app.studio.live && app.settings);
+    assert_eq!(app.tab, Panel::Screens);
+}
+
+#[test]
+fn stop_works_from_a_different_screen_while_settings_are_open() {
+    use crate::workspace::{Role, screen};
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new(temp.path().into(), false);
+    app.wall.grid(4, app.viewport);
+    app.displays.screens = vec![
+        screen("main", 0, 0),
+        screen("left", -1920, 0),
+        screen("right", 1920, 0),
+    ];
+    app.assign("left", Role::Mirror);
+    app.assign("right", Role::Mirror);
+    let left = ViewportId::from_hash_of("left");
+    for id in [ViewportId::ROOT, ViewportId::from_hash_of("right")] {
+        let ctx = Context::default();
+        app.start_outputs().unwrap();
+        draw(&mut app, &ctx, left, vec![key(Key::S)]);
+        assert_eq!(app.studio.panel, Some(left));
+        draw(
+            &mut app,
+            &ctx,
+            id,
+            vec![Event::PointerMoved(Pos2::new(700., 120.))],
+        );
+        let labels = draw(&mut app, &ctx, id, vec![]);
+        // Esc would hide Settings on the left screen. The button stops all outputs.
+        assert!(!labels.iter().any(|(s, _)| s == "Esc"));
+        click(&mut app, &ctx, id, "Stop outputs");
+        assert!(!app.studio.live && app.settings);
+        assert!(app.studio.panel.is_none());
+        assert_eq!(app.tab, Panel::Screens);
+    }
+}
+
+#[test]
+fn hide_settings_and_escape_reveal_the_exit_shortcut() {
+    use crate::workspace::screen;
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::new(temp.path().into(), false);
+    app.wall.grid(4, app.viewport);
+    app.displays.screens = vec![screen("a", 0, 0), screen("b", 1920, 0)];
+    app.choose_pair(super::targets::Pair::Mirror);
+    app.start_outputs().unwrap();
+    let ctx = Context::default();
+    let id = ViewportId::from_hash_of("a");
+    draw(&mut app, &ctx, id, vec![key(Key::S)]);
+    click(&mut app, &ctx, id, "Hide settings");
+    assert!(app.studio.live && app.studio.panel.is_none());
+    draw(&mut app, &ctx, id, vec![]);
+    click(&mut app, &ctx, id, "Settings");
+    assert_eq!(app.studio.panel, Some(id));
+    draw(&mut app, &ctx, id, vec![key(Key::Escape)]);
+    assert!(app.studio.live && app.studio.panel.is_none());
+    let labels = draw(&mut app, &ctx, id, vec![]);
+    assert!(labels.iter().any(|(s, _)| s == "Esc"));
+    draw(&mut app, &ctx, id, vec![key(Key::Escape)]);
+    assert!(!app.studio.live && app.settings);
 }
 
 #[test]

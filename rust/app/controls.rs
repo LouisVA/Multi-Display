@@ -2,6 +2,106 @@ use super::*;
 use eframe::egui::*;
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum ControlAction {
+    ToggleSettings,
+    StopOutputs,
+}
+
+// Draw the square and keycaps directly so the controls need no symbol font.
+fn live_button(ui: &mut Ui, action: ControlAction, shortcut: bool) -> Response {
+    let (label, key, width) = match action {
+        ControlAction::ToggleSettings => ("Settings", "S", 112.),
+        ControlAction::StopOutputs => ("Stop outputs", "Esc", if shortcut { 178. } else { 134. }),
+    };
+    let stop = action == ControlAction::StopOutputs;
+    let size = vec2(width, 36.);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let fill = if !stop {
+        if response.hovered() {
+            Color32::from_rgb(52, 73, 93)
+        } else {
+            Color32::from_rgb(43, 51, 66)
+        }
+    } else if response.is_pointer_button_down_on() {
+        Color32::from_rgb(145, 29, 49)
+    } else if response.hovered() {
+        Color32::from_rgb(201, 49, 68)
+    } else {
+        Color32::from_rgb(174, 39, 58)
+    };
+    let ink = Color32::WHITE;
+    let paint = ui.painter();
+    paint.rect_filled(rect, 7., fill);
+    if response.has_focus() {
+        paint.rect_stroke(rect, 7., Stroke::new(1.5_f32, ink), StrokeKind::Inside);
+    }
+    let left = rect.left_center();
+    if stop {
+        paint.rect_filled(
+            Rect::from_center_size(left + vec2(19., 0.), Vec2::splat(11.)),
+            2.,
+            ink,
+        );
+    }
+    paint.text(
+        left + vec2(if stop { 33. } else { 12. }, 0.),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.5),
+        ink,
+    );
+    if shortcut {
+        let w = if stop { 35. } else { 23. };
+        let cap =
+            Rect::from_center_size(rect.right_center() - vec2(10. + w / 2., 0.), vec2(w, 22.));
+        paint.rect_filled(cap, 4., Color32::from_black_alpha(58));
+        paint.text(
+            cap.center(),
+            Align2::CENTER_CENTER,
+            key,
+            FontId::proportional(12.5),
+            ink,
+        );
+    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if stop {
+        response.on_hover_text("Return to the main window. All grids and settings stay loaded.")
+    } else {
+        response
+    }
+}
+
+pub(super) fn output_bar(ctx: &Context, escape: bool) -> (Option<ControlAction>, bool) {
+    let mut action = None;
+    let width = if escape { 296. } else { 252. };
+    let bar = Area::new(Id::new(("output-bar", ctx.viewport_id())))
+        .anchor(Align2::RIGHT_TOP, vec2(-12., 12.))
+        .movable(false)
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(Color32::from_rgb(23, 28, 37))
+                .corner_radius(11)
+                .stroke(Stroke::new(1_f32, Color32::from_rgb(68, 79, 96)))
+                .inner_margin(6)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        if live_button(ui, ControlAction::ToggleSettings, true).clicked() {
+                            action = Some(ControlAction::ToggleSettings);
+                        }
+                        if live_button(ui, ControlAction::StopOutputs, escape).clicked() {
+                            action = Some(ControlAction::StopOutputs);
+                        }
+                    });
+                });
+        });
+    (action, bar.response.contains_pointer())
+}
+
 pub(super) fn choice<T: Copy + PartialEq + std::fmt::Debug>(
     ui: &mut Ui,
     selected: &mut T,
@@ -594,8 +694,8 @@ impl App {
         }
     }
 
-    pub(super) fn settings_window(&mut self, ctx: &Context) -> bool {
-        let mut open = true;
+    pub(super) fn settings_window(&mut self, ctx: &Context) -> Option<ControlAction> {
+        let mut action = None;
         let output = ctx.viewport_id() != ViewportId::ROOT;
         let width = (ctx.screen_rect().width() - 60.).clamp(280., 446.);
         let height = (ctx.screen_rect().height() - 58.).max(200.);
@@ -632,28 +732,38 @@ impl App {
                 ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 73, 93);
                 ui.visuals_mut().selection.bg_fill = Color32::from_rgb(25, 106, 94);
                 ui.visuals_mut().override_text_color = Some(Color32::from_rgb(223, 230, 242));
-                ui.horizontal(|ui| {
+                let live = self.studio.live;
+                let header = vec2(width, if live { 36. } else { 28. });
+                ui.allocate_ui_with_layout(header, Layout::left_to_right(Align::Center), |ui| {
                     ui.label(
                         RichText::new("Settings")
-                            .size(21.)
+                            .size(if width < 360. { 17. } else { 21. })
                             .strong()
                             .color(Color32::WHITE),
                     );
-                    if self.studio.live {
+                    if live && width >= 380. {
                         let accent = Color32::from_rgb(111, 227, 196);
                         let (dot, _) = ui.allocate_exact_size(vec2(7., 7.), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 3.5, accent);
                         ui.label(RichText::new("Live").size(13.).color(accent));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if live && live_button(ui, ControlAction::StopOutputs, false).clicked() {
+                            action = Some(ControlAction::StopOutputs);
+                        }
+                        let label = match (live, width < 360.) {
+                            (true, false) => "Hide settings",
+                            (true, true) => "Hide",
+                            _ => "Close  ×",
+                        };
                         if ui
-                            .button("Close  ×")
-                            .on_hover_text("Hide settings (S)")
+                            .button(label)
+                            .on_hover_text("Hide Settings (S or Esc)")
                             .clicked()
                         {
-                            open = false;
+                            action = Some(ControlAction::ToggleSettings);
                         }
-                        if !output && ui.button("Shortcuts").clicked() {
+                        if !output && !live && ui.button("Shortcuts").clicked() {
                             self.guide = true;
                         }
                     });
@@ -716,7 +826,7 @@ impl App {
                         });
                 });
             });
-        open
+        action
     }
     pub(super) fn controls(&mut self, ctx: &Context) {
         if self.wall.tiles.is_empty() {
@@ -727,7 +837,15 @@ impl App {
             }
         } else {
             self.toolbar(ctx);
-            if !self.settings && self.last_move.elapsed().as_secs() < 3 {
+            if self.studio.live {
+                if self.live_controls(ctx, ViewportId::ROOT) {
+                    self.return_to_screens(ctx);
+                }
+            } else if self.settings {
+                if self.settings_window(ctx) == Some(ControlAction::ToggleSettings) {
+                    self.settings = false;
+                }
+            } else if self.last_move.elapsed().as_secs() < 3 {
                 Area::new(Id::new("settings-toggle"))
                     .anchor(Align2::RIGHT_TOP, vec2(-14., 14.))
                     .movable(false)
@@ -737,9 +855,6 @@ impl App {
                             self.menu = None
                         }
                     });
-            }
-            if self.settings && self.studio.panel.is_none() && !self.settings_window(ctx) {
-                self.settings = false;
             }
             if let Some(i) = self.menu.filter(|&i| i < self.wall.tiles.len()) {
                 let mut open = true;
@@ -757,7 +872,7 @@ impl App {
         }
         if self.guide {
             Window::new("Gestures and shortcuts").open(&mut self.guide).show(ctx,|ui|{
-    ui.label("Right-click to lock a tile. Double-click for spotlight.\nUse the wheel to zoom. Drag to pan or resize an edge.\nShift-drag to swap tiles. Ctrl-click adjoining tiles to merge.\nUse Shift-scroll or the arrow keys to browse.\nTab selects a tile. M opens its menu. Enter toggles its lock.\nH opens display history for the selected tile.\nCtrl+Z undoes an edit. Ctrl+Y restores it.\nS opens settings. Space pauses. F toggles fullscreen.\nEsc cancels a selection or closes the panel.");
+    ui.label("Right-click to lock a tile. Double-click for spotlight.\nUse the wheel to zoom. Drag to pan or resize an edge.\nShift-drag to swap tiles. Ctrl-click adjoining tiles to merge.\nUse Shift-scroll or the arrow keys to browse.\nTab selects a tile. M opens its menu. Enter toggles its lock.\nH opens display history for the selected tile.\nCtrl+Z undoes an edit. Ctrl+Y restores it.\nS opens settings. Space pauses. F toggles fullscreen.\nEsc cancels a selection or closes the panel.\nDuring playback on multiple screens, move the pointer to show Stop outputs.\nEsc hides Settings. With Settings closed, Esc stops all outputs.");
    });
         }
         if !self.message.is_empty()
