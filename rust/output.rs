@@ -80,10 +80,8 @@ impl App {
     pub fn compose(&self, [w, h]: [u32; 2]) -> RgbaImage {
         let mut out = RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 255]));
         let gap = self.wall.settings.gap * w as f32 / self.viewport[0];
-        for (i, t) in self.wall.tiles.iter().enumerate() {
-            let Some(pic) = self.picture(i) else { continue };
-            let img = pic.pixels();
-            let a = t.area;
+        for i in 0..self.wall.tiles.len() {
+            let a = self.display_area(i);
             let x0 = (a.left * (w as f32 + gap)).round() as u32;
             let y0 = (a.top * (h as f32 + gap)).round() as u32;
             let x1 = (a.right * (w as f32 + gap) - gap).round() as u32;
@@ -91,21 +89,39 @@ impl App {
             if x1 <= x0 || y1 <= y0 {
                 continue;
             }
-            let [left, top, width, height] = t.crop.bounds(
-                (x1 - x0) as f32,
-                (y1 - y0) as f32,
-                img.width() as f32 / img.height() as f32,
-                self.wall.settings.fit,
-            );
-            for y in y0..y1.min(h) {
-                let py = ((y - y0) as f32 + 0.5 - top) * img.height() as f32 / height;
-                if !(0.0..img.height() as f32).contains(&py) {
-                    continue;
-                }
-                for x in x0..x1.min(w) {
-                    let px = ((x - x0) as f32 + 0.5 - left) * img.width() as f32 / width;
-                    if (0.0..img.width() as f32).contains(&px) {
-                        out.put_pixel(x, y, *img.get_pixel(px as u32, py as u32))
+            for layer in self
+                .layers(i)
+                .into_iter()
+                .flatten()
+                .filter(|l| l.weight > 0)
+            {
+                let img = layer.view.pixels();
+                let [left, top, width, height] = layer.crop.bounds(
+                    (x1 - x0) as f32,
+                    (y1 - y0) as f32,
+                    img.width() as f32 / img.height() as f32,
+                    self.wall.settings.fit,
+                );
+                for y in y0..y1.min(h) {
+                    let py = ((y - y0) as f32 + 0.5 - top) * img.height() as f32 / height;
+                    if !(0.0..img.height() as f32).contains(&py) {
+                        continue;
+                    }
+                    for x in x0..x1.min(w) {
+                        let px = ((x - x0) as f32 + 0.5 - left) * img.width() as f32 / width;
+                        if (0.0..img.width() as f32).contains(&px) {
+                            let source = img.get_pixel(px as u32, py as u32);
+                            if layer.weight == 255 {
+                                out.put_pixel(x, y, *source);
+                            } else {
+                                let pixel = out.get_pixel_mut(x, y);
+                                let opacity = u32::from(layer.weight) * u32::from(source[3]);
+                                for c in 0..3 {
+                                    let value = (u32::from(source[c]) * opacity + 32512) / 65025;
+                                    pixel[c] = pixel[c].saturating_add(value as u8);
+                                }
+                            }
+                        }
                     }
                 }
             }

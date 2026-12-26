@@ -18,6 +18,7 @@ use std::{
 
 mod canvas;
 mod controls;
+mod fade;
 mod recent;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -78,7 +79,9 @@ pub struct App {
     recording: Option<Recording>,
     gallery_drag: Option<PathBuf>,
     preview: Option<Player>,
-    transition: Option<(Instant, Vec<layout::Area>)>,
+    transition: Option<(f32, Vec<layout::Area>)>,
+    resize_at: Option<Instant>,
+    fades: HashMap<usize, fade::Fade>,
     pub bench: Option<crate::benchmark::Suite>,
     playback_trace: Option<(Instant, u64)>,
 }
@@ -139,6 +142,8 @@ impl App {
             gallery_drag: None,
             preview: None,
             transition: None,
+            resize_at: None,
+            fades: HashMap::new(),
             bench: None,
             playback_trace: std::env::var_os("MULTI_DISPLAY_TRACE_PLAYBACK")
                 .map(|_| (Instant::now(), 0)),
@@ -150,6 +155,7 @@ impl App {
         }
     }
     fn cancel_selection(&mut self) {
+        self.fades.clear();
         self.transition = None;
         self.gallery_drag = None;
         self.merge.clear();
@@ -204,6 +210,7 @@ impl App {
         self.reset();
     }
     pub fn reset(&mut self) {
+        self.resize_at = None;
         self.proxies.poll(&HashSet::new());
         self.cancel_selection();
         self.history = History::default();
@@ -280,14 +287,12 @@ impl App {
     fn browse(&mut self, i: usize, prev: bool) {
         self.upcoming = None;
         self.edit();
-        if !self.wall.tiles[i].browse(prev) && !prev {
-            self.next(i)
-        }
+        self.change_media(i, Some(prev));
     }
     fn shuffle(&mut self) {
         for i in 0..self.wall.tiles.len() {
             if !self.wall.tiles[i].locked {
-                self.next(i)
+                self.change_media(i, None)
             }
         }
     }
@@ -310,8 +315,26 @@ impl App {
         }
     }
     pub fn arrange(&mut self) {
+        self.resize_at = None;
         self.job = None;
         self.layout_needed = self.wall.settings.layout != Mode::Uniform;
+    }
+    pub(crate) fn display_area(&self, i: usize) -> layout::Area {
+        let current = self.wall.tiles[i].area;
+        let Some((elapsed, areas)) = &self.transition else {
+            return current;
+        };
+        let Some(old) = areas.get(i) else {
+            return current;
+        };
+        let t = (*elapsed / 0.45).clamp(0., 1.);
+        let t = t * t * (3. - 2. * t);
+        layout::Area {
+            left: egui::lerp(old.left..=current.left, t),
+            top: egui::lerp(old.top..=current.top, t),
+            right: egui::lerp(old.right..=current.right, t),
+            bottom: egui::lerp(old.bottom..=current.bottom, t),
+        }
     }
     fn start_layout(&mut self) {
         let mut aspects = vec![];
@@ -330,16 +353,19 @@ impl App {
             };
             aspects.push(a)
         }
-        self.job = Some(layout::Job::start(layout::Plan {
-            viewport: self.viewport,
-            gap: self.wall.settings.gap,
-            aspects,
-            previous: if self.wall.settings.layout == Mode::Smart {
-                self.wall.areas()
-            } else {
-                vec![]
+        self.job = Some(layout::Job::start(
+            layout::Plan {
+                viewport: self.viewport,
+                gap: self.wall.settings.gap,
+                aspects,
+                previous: if self.wall.settings.layout == Mode::Smart {
+                    self.wall.areas()
+                } else {
+                    vec![]
+                },
             },
-        }));
+            !self.wall.manual && self.wall.settings.layout == Mode::Smart,
+        ));
         self.layout_needed = false;
     }
     fn limit(&self) -> u32 {
@@ -596,7 +622,7 @@ impl App {
         if !rotate.is_empty() {
             let redraw = (s.redraw || s.play == Play::Dynamic) && !self.wall.manual;
             for i in rotate {
-                self.next(i);
+                self.change_media(i, None);
                 if let Some(p) = &self.wall.tiles[i].file {
                     keep.insert(p.clone());
                 }
@@ -681,7 +707,8 @@ impl App {
             return 2;
         }
         if self.recording.is_some()
-            || self.transition.is_some()
+            || self.fading()
+            || (self.transition.is_some() && !self.wall.paused)
             || self.preview.is_some()
             || self.players.iter().any(|(i, player)| {
                 !player.suspended
@@ -699,6 +726,13 @@ impl App {
         // Input and GIF frame deadlines wake egui independently. Only the
         // file watcher and monitor list require polling on an idle grid.
         let mut delay = 750;
+        if let Some(at) = self.resize_at {
+            delay = delay.min(
+                240u64
+                    .saturating_sub(at.elapsed().as_millis() as u64)
+                    .max(16),
+            );
+        }
         if !self.wall.paused && self.wall.settings.play != Play::Static {
             for tile in self.wall.tiles.iter().filter(|t| !t.locked) {
                 let interval = if tile.rules.seconds == 0 {
@@ -716,6 +750,23 @@ impl App {
         self.tick_frame(ctx, dt, None)
     }
     fn tick_frame(&mut self, ctx: &egui::Context, dt: f32, frame: Option<&mut eframe::Frame>) {
+        if let Some((elapsed, areas)) = &mut self.transition {
+            if !self.wall.paused {
+                *elapsed += dt;
+            }
+            if *elapsed >= 0.45 || areas.len() != self.wall.tiles.len() {
+                self.transition = None;
+            }
+        }
+        if self
+            .resize_at
+            .is_some_and(|at| at.elapsed().as_millis() >= 240)
+        {
+            self.resize_at = None;
+            if self.wall.settings.layout == Mode::Smart && !self.wall.manual {
+                self.arrange();
+            }
+        }
         if self.bench.is_none() && self.last_poll.elapsed().as_millis() > 750 {
             self.last_poll = Instant::now();
             if let Ok(screens) = crate::display::screens() {
@@ -769,13 +820,19 @@ impl App {
             }
         }
         self.playback(ctx, dt, frame);
+        self.advance_fades(dt);
         if self.layout_needed && self.loading.is_none() {
             self.start_layout()
         }
         if let Some(areas) = self.job.as_ref().and_then(|j| j.result.try_recv().ok()) {
             if areas.len() == self.wall.tiles.len() {
-                if self.wall.settings.play == Play::Dynamic && !self.wall.manual {
-                    self.transition = Some((Instant::now(), self.wall.areas()))
+                if self.wall.settings.play == Play::Dynamic
+                    && !self.wall.manual
+                    && !self.wall.paused
+                    && self.wall.areas() != areas
+                {
+                    let previous = (0..areas.len()).map(|i| self.display_area(i)).collect();
+                    self.transition = Some((0., previous))
                 }
                 self.wall.apply(&areas)
             }
@@ -791,7 +848,14 @@ impl eframe::App for App {
     }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let dt = ctx.input(|i| i.unstable_dt.min(1.));
-        self.viewport = ctx.screen_rect().size().into();
+        let viewport = ctx.screen_rect().size().into();
+        if self.viewport != viewport
+            && self.wall.settings.layout == Mode::Smart
+            && !self.wall.manual
+        {
+            self.resize_at = Some(Instant::now());
+        }
+        self.viewport = viewport;
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
             self.last_move = Instant::now();
             self.keyboard = false
@@ -807,11 +871,6 @@ impl eframe::App for App {
         if self.menu.is_none() {
             self.preview = None;
             self.gallery_drag = None
-        }
-        if self.transition.as_ref().is_some_and(|(start, areas)| {
-            start.elapsed().as_millis() > 450 || areas.len() != self.wall.tiles.len()
-        }) {
-            self.transition = None
         }
         let paused = self.wall.paused;
         let spot = self.spot;
@@ -842,6 +901,7 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.fades.clear();
         self.players.clear();
         self.recording.take();
         if self.session && !self.wall.tiles.is_empty() {
@@ -943,6 +1003,33 @@ mod tests {
         );
     }
     #[test]
+    fn resize_reflows_automatic_smart_grids_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().into(), false);
+        let ctx = egui::Context::default();
+        app.wall.grid(2, [800., 400.]);
+        app.wall.settings.layout = Mode::Smart;
+        app.viewport = [400., 800.];
+        let original = app.wall.areas();
+        let settled = Instant::now() - std::time::Duration::from_millis(300);
+        app.wall.manual = true;
+        app.resize_at = Some(settled);
+        app.tick(&ctx, 0.);
+        assert!(app.job.is_none() && !app.layout_needed);
+        assert_eq!(app.wall.areas(), original);
+        app.wall.manual = false;
+        app.resize_at = Some(settled);
+        app.tick(&ctx, 0.);
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while app.job.is_some() {
+            app.tick(&ctx, 0.);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(app.wall.tiles.iter().all(|tile| tile.area.width() == 1.));
+    }
+
+    #[test]
     fn idle_grid_sleeps_until_rotation_or_poll() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::new(dir.path().into(), false);
@@ -958,7 +1045,7 @@ mod tests {
         app.wall.tiles[0].locked = false;
         app.wall.settings.play = Play::Static;
         assert_eq!(app.wake_ms(), 750);
-        app.transition = Some((Instant::now(), vec![]));
+        app.transition = Some((0., vec![]));
         assert_eq!(app.wake_ms(), 12);
     }
 }

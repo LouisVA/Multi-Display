@@ -192,6 +192,89 @@ pub struct Plan {
     pub previous: Vec<Area>,
 }
 impl Plan {
+    // Keep every T junction connected while tuning the selected layout.
+    // A move must improve the crop score without increasing the total loss.
+    fn refine(&self, mut areas: Vec<Area>, cancel: &AtomicBool) -> Vec<Area> {
+        let mut score = self.score(&areas);
+        for step in [0.02, 0.01, 0.005, 0.0025] {
+            for i in 0..areas.len() {
+                if cancel.load(Ordering::Relaxed) {
+                    return vec![];
+                }
+                for horizontal in [false, true] {
+                    let axis = usize::from(horizontal);
+                    let edge = if horizontal {
+                        areas[i].bottom
+                    } else {
+                        areas[i].right
+                    };
+                    if edge >= 1. {
+                        continue;
+                    }
+                    let min = (32. + self.gap) / (self.viewport[axis] + self.gap).max(1.);
+                    for delta in [-step, step] {
+                        let moved = resize(&areas, i, horizontal, delta, min, 0.);
+                        let candidate = self.score(&moved);
+                        if candidate < score && candidate.3 <= score.3 {
+                            score = candidate;
+                            areas = moved;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        areas
+    }
+
+    fn complete(&self) -> bool {
+        let areas = &self.previous;
+        areas.len() == self.aspects.len()
+            && (areas.iter().map(|a| a.size()).sum::<f32>() - 1.).abs() < 0.0001
+            && areas.iter().enumerate().all(|(i, a)| {
+                a.valid()
+                    && areas[..i].iter().all(|b| {
+                        a.right <= b.left
+                            || b.right <= a.left
+                            || a.bottom <= b.top
+                            || b.bottom <= a.top
+                    })
+            })
+    }
+
+    // A new band arrangement can move every file. Prefer the current grid
+    // or a local adjustment when the visibility gain would be small.
+    fn stable(&self, global: Vec<Area>, cancel: &AtomicBool) -> Vec<Area> {
+        if global.is_empty() || !self.complete() {
+            return global;
+        }
+        let local = self.refine(self.previous.clone(), cancel);
+        if local.is_empty() {
+            return local;
+        }
+        let near = |a: &[Area], b: &[Area]| {
+            let old = self.score(a);
+            let new = self.score(b);
+            let loss = |areas: &[Area]| {
+                areas
+                    .iter()
+                    .zip(&self.aspects)
+                    .map(|(&area, &aspect)| 1. - visibility(area, self.viewport, self.gap, aspect))
+                    .sum::<f32>()
+            };
+            old.0 <= new.0
+                && old.1 <= new.1
+                && old.2 <= new.2 + 0.03
+                && loss(a) <= loss(b) + 0.01 * a.len() as f32
+        };
+        if near(&self.previous, &global) && near(&self.previous, &local) {
+            self.previous.clone()
+        } else if near(&local, &global) {
+            local
+        } else {
+            global
+        }
+    }
     fn score(&self, areas: &[Area]) -> (u32, u32, f32, f32) {
         let mut result = (0, 0, 0_f32, 0.);
         for (i, &area) in areas.iter().enumerate() {
@@ -213,9 +296,7 @@ impl Plan {
         }
         let mut order: Vec<_> = (0..n).collect();
         let mut best = self.previous.clone();
-        let mut score = if best.len() == n
-            && (best.iter().map(|a| a.size()).sum::<f32>() - 1.).abs() < 0.0001
-        {
+        let mut score = if self.complete() {
             self.score(&best)
         } else {
             (u32::MAX, 0, 0., 0.)
@@ -245,7 +326,7 @@ impl Plan {
                 }
             }
         }
-        best
+        self.refine(best, cancel)
     }
 }
 
@@ -254,12 +335,17 @@ pub struct Job {
     pub result: Receiver<Vec<Area>>,
 }
 impl Job {
-    pub fn start(plan: Plan) -> Self {
+    pub fn start(plan: Plan, stable: bool) -> Self {
         let (tx, result) = bounded(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         std::thread::spawn(move || {
             let areas = plan.solve(&flag);
+            let areas = if stable {
+                plan.stable(areas, &flag)
+            } else {
+                areas
+            };
             if !flag.load(Ordering::Relaxed) {
                 let _ = tx.send(areas);
             }
@@ -334,4 +420,45 @@ pub fn resize(
         }
     }
     rects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn divider_tuning_and_stability_keep_small_changes_local() {
+        let cancel = AtomicBool::new(false);
+        let mut plan = Plan {
+            viewport: [800., 400.],
+            gap: 0.,
+            aspects: vec![1.005, 0.995],
+            previous: uniform(2, [800., 400.], 0.),
+        };
+        assert_eq!(plan.stable(plan.solve(&cancel), &cancel), plan.previous);
+        plan.aspects = vec![1.07, 0.93];
+        let local = plan.refine(plan.previous.clone(), &cancel);
+        assert_eq!(local[0].right, local[1].left);
+        assert!(plan.score(&local).2 < 0.001);
+        assert_eq!(plan.stable(plan.solve(&cancel), &cancel), local);
+        plan.aspects = vec![1.6, 0.4];
+        let moved = plan.stable(plan.solve(&cancel), &cancel);
+        assert!(plan.score(&moved).2 < 0.001);
+        assert!(plan.solve(&AtomicBool::new(true)).is_empty());
+    }
+
+    #[test]
+    fn equal_total_area_does_not_hide_overlaps_and_holes() {
+        let mut previous = uniform(2, [800., 400.], 0.);
+        previous[1] = previous[0];
+        let plan = Plan {
+            viewport: [800., 400.],
+            gap: 0.,
+            aspects: vec![1., 1.],
+            previous,
+        };
+        assert!(!plan.complete());
+        let solved = plan.solve(&AtomicBool::new(false));
+        assert!(solved[0].touches(solved[1]));
+    }
 }

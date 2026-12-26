@@ -79,8 +79,16 @@ impl eframe::App for Check {
             }
             6 => {
                 let Some(screen) = self.outputs.last() else {
-                    self.done.set(true);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.app.wall.settings.play = Play::Slideshow;
+                    self.app.wall.settings.hover = false;
+                    self.app.wall.settings.crossfade_ms = 320;
+                    self.app.wall.tiles[1].locked = false;
+                    self.app.wall.tiles[1].rules.seconds = 1;
+                    self.app.wall.tiles[1].elapsed = 0.999;
+                    self.app
+                        .pool
+                        .replace(vec![self.app.store.0.join("white.png")]);
+                    self.phase = 7;
                     return;
                 };
                 self.app.displays.mirror = Some(screen.clone());
@@ -103,6 +111,80 @@ impl eframe::App for Check {
                     self.settled = 0;
                 }
             }
+            7 => {
+                assert!(!self.app.players.contains_key(&1));
+                let [Some(old), next] = self.app.layers(1) else {
+                    panic!("Lost the outgoing video frame")
+                };
+                assert!(matches!(old.view, View::Video(_)));
+                if next.is_some_and(|layer| layer.weight > 0) {
+                    let frame = self.app.compose([160, 90]);
+                    assert!(
+                        frame
+                            .pixels()
+                            .skip(160 * 44)
+                            .take(160)
+                            .skip(85)
+                            .any(|p| p[0] < 230 || p[1] < 230)
+                    );
+                    self.phase = 8;
+                }
+            }
+            8 if self.app.fades.is_empty() => {
+                self.app
+                    .pool
+                    .replace(vec![self.app.store.0.join("red.png")]);
+                self.app.wall.tiles[1].elapsed = 0.999;
+                self.phase = 9;
+            }
+            9 => {
+                if let [Some(_), Some(new)] = self.app.layers(1)
+                    && (126..=129).contains(&new.weight)
+                {
+                    let frame = self.app.compose([160, 90]);
+                    assert!((126..=129).contains(&frame[(120, 45)][1]));
+                    self.app.wall.paused = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                    self.phase = 10;
+                }
+            }
+            10 => {
+                if let Some(pixel) = ctx.input(|input| {
+                    input.events.iter().find_map(|e| match e {
+                        egui::Event::Screenshot { image, .. } => {
+                            Some(image[(image.width() * 3 / 4, image.height() / 2)])
+                        }
+                        _ => None,
+                    })
+                }) {
+                    println!("Halfway from white to red on the rendered grid: {pixel:?}");
+                    assert!(
+                        pixel.r() >= 250
+                            && (122..=133).contains(&pixel.g())
+                            && (122..=133).contains(&pixel.b())
+                    );
+                    // Reopening a video after the fade releases its last
+                    // frame exercises reuse of the graphics registration.
+                    self.app.wall.paused = false;
+                    self.app
+                        .pool
+                        .replace(vec![self.app.wall.tiles[0].file.clone().unwrap()]);
+                    self.app.wall.tiles[1].elapsed = 0.999;
+                    self.phase = 11;
+                }
+            }
+            11 => {
+                if let Some(resumed) = self.app.players.get(&1)
+                    && resumed.frames() >= 5
+                    && self.app.fades.is_empty()
+                {
+                    assert!(resumed.native());
+                    assert!(resumed.position > 0.);
+                    println!("Windows playback resumed after the crossfade");
+                    self.done.set(true);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             _ => {}
         }
     }
@@ -115,6 +197,14 @@ impl eframe::App for Check {
 #[ignore = "Requires a Windows GPU and the 10-second testsrc2 file in MULTI_DISPLAY_TEST_MP4"]
 fn native_playback() {
     let dir = tempfile::tempdir().unwrap();
+    for (name, colour) in [
+        ("white.png", [255, 255, 255, 255]),
+        ("red.png", [255, 0, 0, 255]),
+    ] {
+        image::RgbaImage::from_pixel(32, 32, image::Rgba(colour))
+            .save(dir.path().join(name))
+            .unwrap();
+    }
     let mut app = App::new(dir.path().into(), false);
     app.viewport = [640., 360.];
     app.wall.grid(2, app.viewport);

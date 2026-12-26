@@ -77,6 +77,7 @@ fn previous_settings_load_with_playback_defaults() {
         "smart_shuffle",
         "mix_folders",
         "folder_weights",
+        "crossfade_ms",
     ] {
         json.as_object_mut().unwrap().remove(key);
     }

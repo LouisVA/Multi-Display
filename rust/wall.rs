@@ -66,6 +66,11 @@ pub struct Settings {
     pub mix_folders: bool,
     #[serde(default)]
     pub folder_weights: Vec<u8>,
+    #[serde(default = "default_fade")]
+    pub crossfade_ms: u16,
+}
+fn default_fade() -> u16 {
+    400
 }
 fn enabled() -> bool {
     true
@@ -96,6 +101,7 @@ impl Default for Settings {
             smart_shuffle: true,
             mix_folders: false,
             folder_weights: vec![],
+            crossfade_ms: default_fade(),
         }
     }
 }

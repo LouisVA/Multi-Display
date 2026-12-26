@@ -292,6 +292,11 @@ impl App {
             self.cancel_selection();
             self.fill();
             self.arrange()
+        } else if before.settings.gap != self.wall.settings.gap
+            && self.wall.settings.layout == Mode::Smart
+            && !self.wall.manual
+        {
+            self.resize_at = Some(Instant::now());
         }
         if action(ui, "Optimize current grid") {
             self.wall.settings.layout = Mode::Smart;
@@ -381,6 +386,15 @@ impl App {
         let before = self.wall.clone();
         let s = &mut self.wall.settings;
         section(ui, "Playback mode");
+        ui.add(
+            Slider::new(&mut s.crossfade_ms, 0..=1500)
+                .step_by(50.)
+                .suffix(" ms")
+                .text("Crossfade"),
+        )
+        .on_hover_text(
+            "Blend files during rotation, shuffle and browsing. Set to 0 for an immediate switch.",
+        );
         if ui
             .checkbox(&mut s.smart_shuffle, "Smart shuffle")
             .on_hover_text("Show unseen files first. Then prefer the least recently shown files.")

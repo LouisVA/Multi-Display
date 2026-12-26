@@ -35,6 +35,8 @@ The desktop application and interface use Rust and egui. Both Windows x64 packag
 
 **Layout** supports up to 48 tiles. **Uniform** uses equal slots. **Masonry** varies tile sizes. **Smart** uses file dimensions to reduce cropping. **Optimize current grid** keeps the files and locks. Use Undo to restore the previous arrangement.
 
+Automatic Smart Grid checks the layout after you finish resizing the window or changing the gap. It keeps the current layout when moving tiles would show very little extra content. It can also adjust a divider without moving the files to different parts of the grid. Manual layouts keep their divider positions.
+
 Add up to 16 source folders. Select **Include subfolders** to scan nested folders. Folder watching starts on. Missing locked files keep their places. Drop files from Explorer onto a tile to assign them in order. Additional files use unlocked tiles.
 
 Use **Crop and position** to select Crop or Fit and adjust the framing. Enable **Remember crops in this tile** to store up to 50 framings for that tile. Use **Rotation** to set a source folder, media type, shape, favourites filter or time interval. Use **Ignore media** to exclude a file. Restore it in **Saved**.
@@ -54,6 +56,10 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 **Settings → History** shows up to 100 distinct files from this grid, most recent first. Select a destination tile before you select a file. Use **Ctrl+Z** to undo the assignment. **Clear** empties the list and keeps the grid unchanged. Each window keeps its own list in memory. Opening another grid or closing the window clears the list.
 
 ## Playback and output
+
+Use **Settings → Playback → Crossfade** to blend photos, GIFs and videos during rotation, shuffle and browsing. The default is 400 milliseconds. Set it to 0 for an immediate change or increase it to 1,500 milliseconds for a slower fade.
+
+The last frame stays visible while the next file loads, for up to five seconds. Press **Space** to pause a fade. Browsing while paused shows the selected file directly. The mirror, PNG captures and WebM recordings use the same fade timing. The fade affects the picture only.
 
 On Windows, the app uses the graphics processor for compatible videos when the driver supports sharing Direct3D 11 textures with OpenGL. If Windows cannot play a file this way, the app automatically uses the bundled FFmpeg tools. The grid slows its refresh rate when the tiles are still or paused.
 

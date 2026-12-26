@@ -202,7 +202,7 @@ fn picture(p: &Path, info: Info, limit: u32) -> Option<RgbaImage> {
     )
 }
 pub struct Picture {
-    pub pixels: RgbaImage,
+    pub pixels: Arc<RgbaImage>,
     pub texture: TextureHandle,
     animation: Option<Animation>,
     pub advances: u64,
@@ -214,8 +214,16 @@ impl Picture {
             pixels.as_raw(),
         );
         Self {
-            pixels,
+            pixels: Arc::new(pixels),
             texture: ctx.load_texture("media", img, TextureOptions::LINEAR),
+            animation: None,
+            advances: 0,
+        }
+    }
+    pub fn snapshot(&self) -> Self {
+        Self {
+            pixels: self.pixels.clone(),
+            texture: self.texture.clone(),
             animation: None,
             advances: 0,
         }
@@ -234,8 +242,14 @@ impl Picture {
             } else {
                 ColorImage::from_rgba_premultiplied(size, pixels.as_raw())
             };
-            self.texture.set(img, TextureOptions::LINEAR);
-            self.pixels = pixels;
+            // A second tile can still be showing this GIF while the first
+            // fades. Preserve the old texture only on that first write.
+            if Arc::strong_count(&self.pixels) > 1 {
+                self.texture = ctx.load_texture("media", img, TextureOptions::LINEAR);
+            } else {
+                self.texture.set(img, TextureOptions::LINEAR);
+            }
+            self.pixels = Arc::new(pixels);
         }
         let delay = animation.wake_after();
         if delay == Duration::MAX {
@@ -250,7 +264,7 @@ impl Picture {
             ColorImage::from_rgba_unmultiplied(size, pixels.as_raw()),
             TextureOptions::LINEAR,
         );
-        self.pixels = pixels;
+        self.pixels = Arc::new(pixels);
     }
 }
 
@@ -483,6 +497,20 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
+pub enum Still {
+    Image(Picture),
+    #[cfg(windows)]
+    Video(crate::gpu::Surface),
+}
+impl Still {
+    pub fn view(&self) -> View<'_> {
+        match self {
+            Self::Image(pic) => View::Image(pic),
+            #[cfg(windows)]
+            Self::Video(surface) => View::Video(surface),
+        }
+    }
+}
 pub enum View<'a> {
     Image(&'a Picture),
     #[cfg(windows)]
@@ -579,6 +607,13 @@ pub struct Player {
     pub loops: u64,
 }
 impl Player {
+    pub fn into_still(self) -> Option<Still> {
+        match self.backend {
+            Backend::Software(s) => s.frame.map(Still::Image),
+            #[cfg(windows)]
+            Backend::Windows(video) => video.into_surface().map(Still::Video),
+        }
+    }
     pub fn recover(&mut self, info: Info, limit: u32, at: f32) -> io::Result<()> {
         match &mut self.backend {
             Backend::Software(s) => {
