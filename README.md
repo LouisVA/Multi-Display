@@ -33,6 +33,8 @@ The desktop application and interface use Rust and egui. Both Windows x64 packag
 | Fullscreen | Press F. |
 | Help | Press **?**. |
 
+New folders and files dropped into an empty window start with **Smart** and **Crop**. Smart Grid adjusts the tile shapes when the app reads the media dimensions. Opening a saved layout, session or workspace restores its own grid mode and framing.
+
 **Layout** supports up to 48 tiles. **Uniform** uses equal slots. **Masonry** varies tile sizes. **Smart** uses file dimensions to reduce cropping. **Optimize current grid** keeps the files and locks. Use Undo to restore the previous arrangement.
 
 Automatic Smart Grid checks the layout after you finish resizing the window or changing the gap. It keeps the current layout when moving tiles would show very little extra content. It can also adjust a divider without moving the files to different parts of the grid. Manual layouts keep their divider positions.
@@ -59,30 +61,42 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 
 1. Select **Extend** in Windows display settings.
 2. Open a media folder in Multi-Display.
-3. Go to **Settings → Screens**.
-4. Choose **Mirror both** for the same grid on both screens. Choose **Span both** for one wide grid or **Different grids** to choose a separate folder for the second screen. You can also choose a role for each display. The primary display starts at (0, 0).
-5. Enter a name and select **Save workspace**.
-6. Select **Start outputs**.
+3. Press **S** and select **Screens**.
+4. Choose **Different grids** for independent layouts. Use **Mirror both** to repeat one grid or **Span both** for one wide grid.
+5. Select **Start outputs**.
+
+### Choose a layout for each screen
+
+1. Press **S** on the screen you want to change. You can also move the pointer and click **Settings** at the top right.
+2. Check the highlighted screen at the top of the panel. Select another screen to edit it from the same window.
+3. In **Saved**, select a layout from **This folder** or **Electron layouts**.
+4. In **Layout**, select **Crop** or **Fit**. You can also change the grid mode, tile count and spacing.
+5. Repeat for the other screen. **Playback**, **History**, **Open folder…**, **Undo** and **Redo** also use the selected grid.
+6. To keep the complete setup, return to **Screens**. Enter a workspace name and select **Save workspace**.
+
+[View the screen options](docs/settings-screens.png) · [View the grid selector](docs/settings-grids.png)
+
+For example, the primary screen can have eight tiles with **Smart** and **Crop**. The right screen can have four tiles with **Uniform** and **Fit**. If the panel says **Both · Span** or **Both · Mirror**, select **Different grids** to edit each screen independently. You can switch these modes while both outputs are running.
+
+**Pause this grid** affects the selected grid. Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** for all grids. Press **S** to hide Settings. **Esc** closes Settings first. With Settings closed, press **Esc** or double-click an output to stop the workspace.
+
+### Display assignments and workspaces
+
+For a custom setup, stop the outputs. Open **Display assignments** on a two-screen setup. With three or more displays, the roles appear directly in **Screens**.
 
 | Role | What appears on the screen |
 | --- | --- |
 | Off | No output window. Use this screen for the controls. |
-| Mirror | The main grid without controls. |
-| Separate | A copy of the main grid with sound muted. Use **Choose media folder**, **Grid and folders** and **Playback** to change it independently. |
+| Mirror | The main grid. |
+| Separate | An independent grid. It starts as a muted copy of the main grid. |
 | Span | One part of the main grid. Select at least two screens. Windows display positions determine the visible areas. |
-
-Press **S** on either output to open Settings during playback. You can also move the pointer and click **Settings** at the top right. Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** to control all grids. Press **S** again to hide the panel. **Esc** closes the panel first. With the panel closed, press **Esc** or double-click an output to stop the workspace.
 
 Select **Open a workspace** on the welcome screen or in **Screens** to restore your saved grids. If a display disconnects or moves, the app stops the outputs. Reconnect the display or move its assignment to a free screen. Select **Update workspace** to save changes.
 
-### Workspace options in 2.1
-
-[View the two-screen settings](docs/settings-screens.png)
-
-You can change timing and frame compensation during playback. Stop the outputs to reassign displays. Save the workspace again to keep your changes.
+You can change timing and frame compensation during playback.
 
 - **Rotate grids together** changes unlocked tiles on a shared timer of 3 to 120 seconds. It overrides individual rotation times in Slideshow and Dynamic modes. **Pause all** stops the timer. Static grids, locked tiles and video sections keep their content. Independent videos keep their own playback speeds. Mirror and Span share the main grid's video frames.
-- **Monitor frame compensation** hides part of the picture behind the borders between displays in a span. Enter the combined width of two adjoining borders in physical pixels under **Between columns**. Use **Between rows** for stacked screens. Leave both at zero for continuous output.
+- **Monitor frame compensation** hides part of the picture behind the borders between displays in a span. Enter the combined width of two adjoining borders in physical pixels under **Column gap (px)**. Use **Row gap (px)** for stacked screens. Leave both at zero for continuous output.
 - **Start this saved workspace when the app opens** uses the saved copy on the next normal launch. It does not change Windows startup settings. Press **Esc** to stop the outputs. Select **Turn off automatic start** in **Screens** to clear this setting.
 
 To open one workspace from a Windows shortcut, append `--workspace "Desk"` to the executable path. Replace `Desk` with the workspace name. A folder argument or a named workspace takes priority over automatic start. If a display is missing, the app leaves the outputs off.
@@ -157,7 +171,9 @@ Choose a save mode before you select **Save new** or **Overwrite**.
 - **Exact** also keeps unlocked files, crops, video positions and playback settings.
 - **Template** shares the arrangement across folders without file choices.
 
-The first folder owns the saved layouts. The app stores file references. It does not copy your media. Deleting a saved layout leaves the current grid open. Select **Remember for next launch** or close the main window to save a session. Select **Resume last session** on the welcome screen.
+The first folder owns the saved layouts. Two grids that use the same folder can open the same layouts. Use **Save new** with separate names to keep two versions. The app stores file references. It does not copy your media. Deleting a saved layout leaves the current grid open.
+
+Closing the main window saves its grid for **Resume last session**. Use **Save workspace** to restore independent grids together.
 
 On Windows, Rust data lives in `%LOCALAPPDATA%\Multi-Display-Rust`. If a folder or template list has no Rust save file, the app looks for version 1 layouts under `%APPDATA%\Multi-Display`. The first edit saves the converted list separately. **Electron layouts** still shows the originals. The app does not read the Electron browser database or sync session changes.
 

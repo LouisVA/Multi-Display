@@ -207,12 +207,56 @@ fn untitled_layout_uses_local_save_time_and_restores_framing() {
     let (named, meta) = name_and_details(&p);
     assert_eq!(named, "Summer");
     assert!(meta.contains(&label));
-    a.open_saved(p, true);
+    a.open_saved(p.clone(), true);
     assert!(a.selected.is_none());
     assert_eq!(a.wall, wall);
     assert!(!a.layout_needed);
+
+    // Load the same Electron entry through an independent screen's Saved tab.
+    use super::panel_test::click;
+    use crate::workspace::screen;
+    a.wall.grid(4, a.viewport);
+    a.wall.settings.fit = false;
+    let primary = a.wall.clone();
+    a.displays.screens = vec![screen("a", 0, 0), screen("b", 1920, 0)];
+    a.choose_pair(super::targets::Pair::Different);
+    let ctx = Context::default();
+    let id = ViewportId::ROOT;
+    let _ = ctx.run(RawInput::default(), |ctx| {
+        a.settings_window(ctx);
+    });
+    click(&mut a, &ctx, id, "Right");
+    click(&mut a, &ctx, id, "Saved");
+    click(&mut a, &ctx, id, "Electron layouts");
+    let browser = &mut a.editing_grid().saved_list;
+    assert!(browser.electron);
+    browser.catalog = Some(crate::legacy::Catalog {
+        items: vec![p],
+        skipped: 0,
+    });
+    click(&mut a, &ctx, id, "Summer");
+    let second = &a.studio.grids["b"];
+    assert_eq!(second.wall, wall);
+    assert!(second.selected.is_none());
+    assert_eq!(a.wall, primary);
 }
 impl App {
+    pub(super) fn refresh_saved(&mut self) {
+        // Two grids can own the same folder. Pick up saves from the other grid
+        // without changing this grid's search or chosen source.
+        if self.saved_list.electron {
+            self.saved_list.catalog = None;
+        } else {
+            self.reload_presets();
+            if self
+                .selected
+                .is_some_and(|id| !self.presets.iter().any(|p| p.id == id))
+            {
+                self.selected = None;
+            }
+        }
+    }
+
     pub(super) fn electron_picker(&mut self, ctx: &Context) {
         let mut open = true;
         Window::new("Electron layouts")
@@ -319,6 +363,7 @@ impl App {
         }
     }
     fn open_saved(&mut self, p: Preset, external: bool) {
+        let label = name_and_details(&p).0;
         let mut wall = p.wall;
         if p.kind == Save::Template {
             wall.folders = self.wall.folders.clone();
@@ -340,6 +385,7 @@ impl App {
         self.reset();
         // Direct Electron browsing never gives an external item overwrite rights.
         self.selected = (!external).then_some(p.id);
+        self.layout_label = Some(label);
         self.title = p.name;
         self.save_kind = p.kind;
     }
@@ -393,6 +439,7 @@ impl App {
                 {
                     Ok(()) => {
                         self.selected = None;
+                        self.layout_label = None;
                         self.title.clear();
                         self.reload_presets();
                     }
@@ -400,7 +447,8 @@ impl App {
                 }
             }
         });
-        if action(ui, "Remember for next launch") {
+        if !self.satellite && self.studio.grids.is_empty() && action(ui, "Remember for next launch")
+        {
             let r = self.remember();
             self.note(r);
         }

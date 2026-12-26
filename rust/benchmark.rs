@@ -139,7 +139,12 @@ impl Suite {
         self.stage = 0;
         self.start = Instant::now();
         match case {
-            0 => a.scan(),
+            0 => {
+                assert_eq!(a.wall.settings.layout, Mode::Smart);
+                assert!(!a.wall.settings.fit);
+                a.scan();
+                a.arrange();
+            }
             1 => {
                 for i in 0..100 {
                     a.library.request(&folder().join(format!("{i}.png")), 0)
@@ -191,7 +196,10 @@ impl Suite {
         let mut metrics = json!({});
         match case {
             0 => {
-                if a.loading.is_some() || !(0..12).all(|i| a.picture(i).is_some()) {
+                if a.loading.is_some()
+                    || a.job.is_some()
+                    || !(0..12).all(|i| a.picture(i).is_some())
+                {
                     return None;
                 }
                 if self.stage < 2 {
@@ -199,6 +207,7 @@ impl Suite {
                     return None;
                 }
                 assert_eq!(a.wall.tiles.len(), 12);
+                coverage(&a.wall);
                 assert_eq!(a.library.info.len(), 12);
                 assert_eq!(a.pool.files.len(), 1001);
                 let elapsed = self.start.elapsed().as_secs_f64() * 1000.;

@@ -8,9 +8,9 @@ use std::sync::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum Mode {
-    #[default]
     Uniform,
     Masonry,
+    #[default]
     Smart,
 }
 
