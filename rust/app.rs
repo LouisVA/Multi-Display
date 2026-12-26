@@ -20,6 +20,7 @@ mod canvas;
 mod controls;
 mod fade;
 mod recent;
+mod screens;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum Panel {
@@ -28,6 +29,7 @@ enum Panel {
     Playback,
     History,
     Saved,
+    Screens,
 }
 pub struct App {
     pub wall: Wall,
@@ -45,6 +47,11 @@ pub struct App {
     pub viewport: [f32; 2],
     pub job: Option<layout::Job>,
     pub displays: Displays,
+    studio: screens::Studio,
+    startup: Option<String>,
+    rotation_due: Option<f32>,
+    output_size: Option<[f32; 2]>,
+    satellite: bool,
     pub loading: Option<Receiver<Vec<PathBuf>>>,
     pub dirty: bool,
     pub message: String,
@@ -107,6 +114,11 @@ impl App {
             viewport: [1280., 800.],
             job: None,
             displays: Displays::default(),
+            studio: Default::default(),
+            startup: None,
+            rotation_due: None,
+            output_size: None,
+            satellite: false,
             loading: None,
             dirty: false,
             message: String::new(),
@@ -355,7 +367,7 @@ impl App {
         }
         self.job = Some(layout::Job::start(
             layout::Plan {
-                viewport: self.viewport,
+                viewport: self.output_size.unwrap_or(self.viewport),
                 gap: self.wall.settings.gap,
                 aspects,
                 previous: if self.wall.settings.layout == Mode::Smart {
@@ -397,7 +409,11 @@ impl App {
         }
     }
     fn playback(&mut self, ctx: &egui::Context, dt: f32, mut frame: Option<&mut eframe::Frame>) {
-        let scale = ctx.pixels_per_point();
+        let scale = if self.satellite {
+            1.
+        } else {
+            ctx.pixels_per_point()
+        };
         let viewport = self.viewport.map(|x| x * scale);
         let mirror = self
             .displays
@@ -405,7 +421,7 @@ impl App {
             .as_ref()
             .map(|s| [s.width as f32, s.height as f32]);
         let recording = self.recording.as_ref().map(|r| r.size.map(|x| x as f32));
-        let full_grid = mirror.is_some() || recording.is_some();
+        let full_grid = mirror.is_some() || recording.is_some() || self.output_size.is_some();
         let limit = self.limit();
         let s = &self.wall.settings;
         let mut rotate = vec![];
@@ -475,13 +491,14 @@ impl App {
                 || self.merge.contains(&i)
                 || self.swap == Some(i);
             let interval = t.rules.seconds;
+            let timed = interval != 0 || self.rotation_due.is_some();
             if video {
                 let Some(&meta) = self.library.info.get(p) else {
                     continue;
                 };
                 let mut limit =
                     video_limit(t, s, meta.aspect(), viewport, scale, self.spot == Some(i));
-                for output in [mirror, recording].into_iter().flatten() {
+                for output in [mirror, recording, self.output_size].into_iter().flatten() {
                     limit = limit.max(video_limit(t, s, meta.aspect(), output, 1., false));
                 }
                 let v = &mut t.video;
@@ -583,12 +600,12 @@ impl App {
                     continue;
                 }
                 let section = v.end > v.start;
-                if !fixed && !section && !s.video_loop && interval == 0 {
+                if !fixed && !section && !s.video_loop && !timed {
                     consider(i, (meta.duration - v.time) / v.speed);
                 }
                 let full_end = meta.duration > 0. && v.time >= meta.duration;
                 if player.ended || full_end || (section && v.time >= v.end) {
-                    if !fixed && !section && !s.video_loop && interval == 0 {
+                    if !fixed && !section && !s.video_loop && !timed {
                         rotate.push(i)
                     }
                     if !section && (full_end && !player.ended || player.native()) {
@@ -599,11 +616,18 @@ impl App {
                         Player::seek(&mut self.players, i, v.time);
                     }
                 }
-                if section || interval == 0 {
+                if section || !timed {
                     continue;
                 }
             }
             if !fixed {
+                if let Some(remaining) = self.rotation_due {
+                    consider(i, remaining);
+                    if remaining <= 0. {
+                        rotate.push(i);
+                    }
+                    continue;
+                }
                 t.elapsed += dt;
                 let total = if interval == 0 {
                     s.seconds
@@ -734,6 +758,9 @@ impl App {
             );
         }
         if !self.wall.paused && self.wall.settings.play != Play::Static {
+            if let Some(remaining) = self.rotation_due {
+                return delay.min((remaining * 1000.).max(16.) as u64);
+            }
             for tile in self.wall.tiles.iter().filter(|t| !t.locked) {
                 let interval = if tile.rules.seconds == 0 {
                     self.wall.settings.seconds
@@ -767,10 +794,11 @@ impl App {
                 self.arrange();
             }
         }
-        if self.bench.is_none() && self.last_poll.elapsed().as_millis() > 750 {
+        if !self.satellite && self.bench.is_none() && self.last_poll.elapsed().as_millis() > 750 {
             self.last_poll = Instant::now();
             if let Ok(screens) = crate::display::screens() {
                 let result = self.displays.refresh(screens);
+                self.check_outputs();
                 self.note(result)
             }
         }
@@ -804,7 +832,11 @@ impl App {
         }
         let only = self
             .spot
-            .filter(|_| self.displays.mirror.is_none() && self.recording.is_none())
+            .filter(|_| {
+                self.displays.mirror.is_none()
+                    && self.recording.is_none()
+                    && self.output_size.is_none()
+            })
             .and_then(|i| self.wall.tiles.get(i)?.file.as_deref());
         let upcoming = self.upcoming.as_ref().and_then(|(_, p)| p.as_deref());
         let loaded = self.library.poll(ctx, dt, self.wall.paused, only, upcoming);
@@ -867,6 +899,7 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)
             }
         }
+        self.tick_outputs(ctx, dt, frame);
         self.tick_frame(ctx, dt, Some(frame));
         if self.menu.is_none() {
             self.preview = None;
@@ -882,6 +915,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.mirror(ctx);
+        self.show_outputs(ctx);
         self.record();
         self.trace();
         if let Some(mut bench) = self.bench.take() {
@@ -891,7 +925,7 @@ impl eframe::App for App {
         let hz = self.refresh(ctx);
         self.performance
             .show(ctx, &self.players, hz, self.proxies.encoder());
-        let delay = self.wake_ms();
+        let delay = self.wake_ms().min(self.output_delay());
         if delay == 12 {
             // egui subtracts the predicted render time from this deadline.
             // The vsynced buffer swap gates fast frames at the monitor rate.
@@ -901,6 +935,7 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.stop_outputs();
         self.fades.clear();
         self.players.clear();
         self.recording.take();

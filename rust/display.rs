@@ -49,6 +49,20 @@ mod platform {
     }
     fn key(p: &DISPLAYCONFIG_PATH_INFO) -> String {
         let t = p.targetInfo;
+        // The adapter LUID can change across Windows sessions. Prefer the
+        // monitor device path, which also distinguishes identical panels.
+        unsafe {
+            let mut name: DISPLAYCONFIG_TARGET_DEVICE_NAME = std::mem::zeroed();
+            name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            name.header.size = std::mem::size_of_val(&name) as u32;
+            name.header.adapterId = t.adapterId;
+            name.header.id = t.id;
+            if DisplayConfigGetDeviceInfo(&mut name.header) == 0 && name.monitorDevicePath[0] != 0 {
+                let path = &name.monitorDevicePath;
+                let len = path.iter().position(|v| *v == 0).unwrap_or(path.len());
+                return String::from_utf16_lossy(&path[..len]).to_lowercase();
+            }
+        }
         format!("{}:{}:{}", t.adapterId.HighPart, t.adapterId.LowPart, t.id)
     }
     fn wireless(p: &DISPLAYCONFIG_PATH_INFO) -> bool {

@@ -125,7 +125,9 @@ impl App {
                         }
                     }
                     ui.add_space(9.);
+                    self.workspace_picker(ui);
                     ui.weak("Or drop files here");
+                    ui.small(concat!("Rust ", env!("CARGO_PKG_VERSION")));
                 });
             });
     }
@@ -266,7 +268,7 @@ impl App {
             }
         }
     }
-    fn layout_settings(&mut self, ui: &mut Ui) {
+    pub(super) fn layout_settings(&mut self, ui: &mut Ui) {
         let before = self.wall.clone();
         let mut n = self.wall.tiles.len();
         let s = &mut self.wall.settings;
@@ -382,7 +384,7 @@ impl App {
             self.dirty = true
         }
     }
-    fn playback_settings(&mut self, ui: &mut Ui, ctx: &Context) {
+    pub(super) fn playback_settings(&mut self, ui: &mut Ui, ctx: &Context) {
         let before = self.wall.clone();
         let s = &mut self.wall.settings;
         section(ui, "Playback mode");
@@ -470,64 +472,77 @@ impl App {
         ) {
             self.wall.paused ^= true
         }
+        if self.satellite {
+            return;
+        }
         if action(ui, "Toggle fullscreen") {
             self.fullscreen ^= true;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen))
         }
         ui.checkbox(&mut self.performance.visible, "Performance overlay (F3)");
         section(ui, "Displays");
-        if self.displays.mirror.is_some() || self.displays.waiting.is_some() {
-            if action(
-                ui,
-                if self.displays.waiting.is_some() {
-                    "Cancel Cast"
-                } else {
-                    "Stop showing grid"
-                },
-            ) {
-                let r = self.displays.stop();
-                self.note(r)
-            }
-        } else if cfg!(windows) && action(ui, "Cast") {
-            match crate::display::picker() {
-                Ok(()) => {
-                    self.displays.extended = false;
-                    self.displays.waiting = Some((self.displays.screens.clone(), Instant::now()))
-                }
-                Err(e) => self.message = e.to_string(),
-            }
+        if action(ui, "Screen workspaces") {
+            self.tab = Panel::Screens;
         }
-        for (i, s) in self.displays.screens.clone().into_iter().enumerate() {
-            ui.label(format!("Display {}    {} × {}", i + 1, s.width, s.height));
-            ui.horizontal(|ui| {
-                if ui.button("Move here").clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-                    self.fullscreen = false;
-                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(
-                        pos2(s.x as f32, s.y as f32) / ctx.pixels_per_point(),
-                    ))
-                }
-                if ui.button("New window").clicked() {
-                    let r = self.copy_window(&s.key);
+        if self.studio.live {
+            if action(ui, "Stop workspace outputs") {
+                self.stop_outputs();
+            }
+        } else {
+            if self.displays.mirror.is_some() || self.displays.waiting.is_some() {
+                if action(
+                    ui,
+                    if self.displays.waiting.is_some() {
+                        "Cancel Cast"
+                    } else {
+                        "Stop showing grid"
+                    },
+                ) {
+                    let r = self.displays.stop();
                     self.note(r)
                 }
-                let current = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| {
-                    Rect::from_min_size(
-                        pos2(s.x as f32, s.y as f32),
-                        vec2(s.width as f32, s.height as f32),
-                    )
-                    .contains(r.center() * ctx.pixels_per_point())
-                });
-                if ui
-                    .add_enabled(
-                        !current && self.displays.receiver.is_none(),
-                        Button::new("Show grid"),
-                    )
-                    .clicked()
-                {
-                    self.displays.mirror = Some(s)
+            } else if cfg!(windows) && action(ui, "Cast") {
+                match crate::display::picker() {
+                    Ok(()) => {
+                        self.displays.extended = false;
+                        self.displays.waiting =
+                            Some((self.displays.screens.clone(), Instant::now()))
+                    }
+                    Err(e) => self.message = e.to_string(),
                 }
-            });
+            }
+            for (i, s) in self.displays.screens.clone().into_iter().enumerate() {
+                ui.label(format!("Display {}    {} × {}", i + 1, s.width, s.height));
+                ui.horizontal(|ui| {
+                    if ui.button("Move here").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                        self.fullscreen = false;
+                        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(
+                            pos2(s.x as f32, s.y as f32) / ctx.pixels_per_point(),
+                        ))
+                    }
+                    if ui.button("New window").clicked() {
+                        let r = self.copy_window(&s.key);
+                        self.note(r)
+                    }
+                    let current = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| {
+                        Rect::from_min_size(
+                            pos2(s.x as f32, s.y as f32),
+                            vec2(s.width as f32, s.height as f32),
+                        )
+                        .contains(r.center() * ctx.pixels_per_point())
+                    });
+                    if ui
+                        .add_enabled(
+                            !current && self.displays.receiver.is_none(),
+                            Button::new("Show grid"),
+                        )
+                        .clicked()
+                    {
+                        self.displays.mirror = Some(s)
+                    }
+                });
+            }
         }
         section(ui, "Export");
         choice(ui, &mut self.output_width, &[1920, 2560, 3840]);
@@ -604,13 +619,20 @@ impl App {
                         choice(
                             ui,
                             &mut self.tab,
-                            &[Panel::Layout, Panel::Playback, Panel::History, Panel::Saved],
+                            &[
+                                Panel::Layout,
+                                Panel::Playback,
+                                Panel::History,
+                                Panel::Saved,
+                                Panel::Screens,
+                            ],
                         );
                         match self.tab {
                             Panel::Layout => self.layout_settings(ui),
                             Panel::Playback => self.playback_settings(ui, ctx),
                             Panel::History => self.display_history(ui),
                             Panel::Saved => self.saved(ui),
+                            Panel::Screens => self.screens_panel(ui, ctx),
                         }
                     });
                 self.settings &= open;

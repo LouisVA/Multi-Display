@@ -46,9 +46,11 @@ fn frame(a: Bounds, rect: Rect, gap: f32) -> Rect {
 }
 impl App {
     fn draw(&self, ctx: &Context, output: bool) {
+        self.draw_region(ctx, output, ctx.screen_rect(), self.wall.settings.gap);
+    }
+    fn draw_region(&self, ctx: &Context, output: bool, screen: Rect, gap: f32) {
         let painter = ctx.layer_painter(LayerId::background());
-        let screen = ctx.screen_rect();
-        painter.rect_filled(screen, 0., Color32::BLACK);
+        painter.rect_filled(ctx.screen_rect(), 0., Color32::BLACK);
         for (i, t) in self.wall.tiles.iter().enumerate() {
             if self.spot.is_some_and(|j| j != i) && !output {
                 continue;
@@ -57,9 +59,9 @@ impl App {
             let rect = if spotlight {
                 screen
             } else {
-                frame(self.display_area(i), screen, self.wall.settings.gap)
+                frame(self.display_area(i), screen, gap)
             };
-            if !rect.is_positive() {
+            if !rect.is_positive() || !rect.intersects(ctx.screen_rect()) {
                 continue;
             }
             let p = painter.with_clip_rect(rect);
@@ -139,43 +141,71 @@ impl App {
     }
     pub(super) fn mirror(&self, ctx: &Context) {
         if let Some(s) = &self.displays.mirror {
-            let id = ViewportId::from_hash_of(&s.key);
-            // The parent scale is only a hint until the output window exists.
-            let scale = ctx
-                .input(|i| {
-                    i.raw
-                        .viewports
-                        .get(&id)
-                        .and_then(|v| v.native_pixels_per_point)
-                })
-                .map_or_else(
-                    || ctx.pixels_per_point(),
-                    |native| native * ctx.zoom_factor(),
-                );
-            let target = output_rect(s, scale);
-            let view = ViewportBuilder::default()
-                .with_title("Multi-Display Output")
-                .with_active(false)
-                .with_decorations(false)
-                .with_position(target.min)
-                .with_inner_size(target.size())
-                .with_fullscreen(true);
-            ctx.show_viewport_immediate(id, view, |other, _| {
-                // A monitor change can update the output DPI after creation.
-                // Correct only real pixel differences, never rounding noise.
-                let scale = other.pixels_per_point();
-                let target = output_rect(s, scale);
-                if let Some(actual) = other.input(|i| i.viewport().outer_rect) {
-                    if (actual.min - target.min).abs().max_elem() * scale >= 0.5 {
-                        other.send_viewport_cmd(ViewportCommand::OuterPosition(target.min));
-                    }
-                    if (actual.size() - target.size()).abs().max_elem() * scale >= 0.5 {
-                        other.send_viewport_cmd(ViewportCommand::InnerSize(target.size()));
-                    }
-                }
-                self.draw(other, true)
-            });
+            self.output_window(ctx, s, None);
         }
+    }
+    pub(super) fn output_window(
+        &self,
+        ctx: &Context,
+        s: &crate::display::Screen,
+        source: Option<&crate::workspace::Output>,
+    ) -> bool {
+        let mut stop = false;
+        let id = ViewportId::from_hash_of(&s.key);
+        // The parent scale is only a hint until the output window exists.
+        let scale = ctx
+            .input(|i| {
+                i.raw
+                    .viewports
+                    .get(&id)
+                    .and_then(|v| v.native_pixels_per_point)
+            })
+            .map_or_else(
+                || ctx.pixels_per_point(),
+                |native| native * ctx.zoom_factor(),
+            );
+        let target = output_rect(s, scale);
+        let view = ViewportBuilder::default()
+            .with_title("Multi-Display Output")
+            .with_active(false)
+            .with_decorations(false)
+            .with_position(target.min)
+            .with_inner_size(target.size())
+            .with_fullscreen(true);
+        let view = if source.is_some() {
+            view.with_window_level(WindowLevel::AlwaysOnTop)
+        } else {
+            view
+        };
+        ctx.show_viewport_immediate(id, view, |other, _| {
+            // A monitor change can update the output DPI after creation.
+            // Correct only real pixel differences, never rounding noise.
+            let scale = other.pixels_per_point();
+            let target = output_rect(s, scale);
+            if let Some(actual) = other.input(|i| i.viewport().outer_rect) {
+                if (actual.min - target.min).abs().max_elem() * scale >= 0.5 {
+                    other.send_viewport_cmd(ViewportCommand::OuterPosition(target.min));
+                }
+                if (actual.size() - target.size()).abs().max_elem() * scale >= 0.5 {
+                    other.send_viewport_cmd(ViewportCommand::InnerSize(target.size()));
+                }
+            }
+            if let Some(o) = source {
+                let screen = Rect::from_min_size(
+                    pos2(o.origin[0], o.origin[1]) / scale,
+                    vec2(o.size[0], o.size[1]) / scale,
+                );
+                self.draw_region(other, true, screen, self.wall.settings.gap / scale);
+                stop = other.input(|i| {
+                    i.viewport().close_requested()
+                        || i.key_pressed(Key::Escape)
+                        || i.pointer.button_double_clicked(PointerButton::Primary)
+                });
+            } else {
+                self.draw(other, true)
+            }
+        });
+        stop
     }
     fn toggle_lock(&mut self, i: usize) {
         self.edit();
@@ -229,6 +259,12 @@ impl App {
             self.performance.visible ^= true;
         }
         if key(Key::Escape) {
+            if self.studio.live {
+                self.stop_outputs();
+                self.settings = true;
+                self.tab = Panel::Screens;
+                return;
+            }
             self.settings = false;
             self.guide = false;
             self.cancel_selection();
