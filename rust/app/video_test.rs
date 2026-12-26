@@ -237,6 +237,7 @@ impl eframe::App for Check {
                         self.app.assign(&key, crate::workspace::Role::Separate);
                         let grid = self.app.studio.grids.get_mut(&key).unwrap();
                         grid.wall.grid(1, grid.viewport);
+                        grid.wall.settings.fit = false;
                         grid.wall.tiles[0].locked = true;
                         grid.wall.tiles[0].file = Some(self.app.store.0.join("red.png"));
                         self.app.start_outputs().unwrap();
@@ -247,7 +248,7 @@ impl eframe::App for Check {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
-            12 | 13 => {
+            12 | 13 | 16 => {
                 let ready = self
                     .app
                     .displays
@@ -297,10 +298,36 @@ impl eframe::App for Check {
                         return;
                     }
                     assert!(self.app.studio.live && self.app.studio.panel.is_some());
-                    println!(
-                        "Span bounds confirmed across {} displays. Video advanced with Settings open.",
-                        self.app.studio.roles.len()
-                    );
+                    if self.phase == 13 {
+                        println!(
+                            "Span bounds confirmed across {} displays. Video advanced with Settings open.",
+                            self.app.studio.roles.len()
+                        );
+                        // Keep the output windows and active video while switching
+                        // to independent grids from the secondary monitor.
+                        if let Some((_, other)) = self.app.pair_screens() {
+                            self.app.studio.panel =
+                                Some(egui::ViewportId::from_hash_of(&other.key));
+                            self.app.choose_pair(targets::Pair::Different);
+                            self.phase = 16;
+                            self.settled = 0;
+                            return;
+                        }
+                    } else {
+                        let (_, other) = self.app.pair_screens().unwrap();
+                        assert_eq!(self.app.studio.editing.as_ref(), Some(&other.key));
+                        let grid = &self.app.studio.grids[&other.key];
+                        let Some(picture) = grid.picture(0) else {
+                            return;
+                        };
+                        assert_eq!(picture.pixels()[(0, 0)].0, [255, 0, 0, 255]);
+                        assert!(!grid.wall.settings.fit && self.app.wall.settings.fit);
+                        assert_eq!(grid.wall.tiles.len(), 1);
+                        assert_eq!(self.app.wall.tiles.len(), 2);
+                        println!(
+                            "Changed the running span to two grids. Secondary Crop and primary Fit verified while video advanced."
+                        );
+                    }
                     self.app.stop_outputs();
                     if let Some(folder) = std::env::var_os("MULTI_DISPLAY_TEST_ORIENTATION") {
                         self.app.wall.grid(3, self.app.viewport);

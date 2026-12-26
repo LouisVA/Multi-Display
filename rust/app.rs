@@ -24,6 +24,7 @@ mod panel_test;
 mod recent;
 mod saved;
 mod screens;
+mod targets;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default, Hash)]
 enum Panel {
@@ -55,6 +56,8 @@ pub struct App {
     rotation_due: Option<f32>,
     output_size: Option<[f32; 2]>,
     satellite: bool,
+    // The panel can be on another viewport, even while the main controls are hidden.
+    preview_panel: Option<Panel>,
     pub loading: Option<Receiver<Vec<PathBuf>>>,
     pub dirty: bool,
     pub message: String,
@@ -83,6 +86,8 @@ pub struct App {
     presets: Vec<Preset>,
     saved_list: saved::Browser,
     selected: Option<u128>,
+    // Keep the loaded label separate from the editable Save as field.
+    layout_label: Option<String>,
     title: String,
     save_kind: Save,
     session: bool,
@@ -123,6 +128,7 @@ impl App {
             rotation_due: None,
             output_size: None,
             satellite: false,
+            preview_panel: None,
             loading: None,
             dirty: false,
             message: String::new(),
@@ -151,6 +157,7 @@ impl App {
             presets: vec![],
             saved_list: Default::default(),
             selected: None,
+            layout_label: None,
             title: String::new(),
             save_kind: Save::Layout,
             session,
@@ -223,8 +230,12 @@ impl App {
             folders: vec![folder],
             ..Default::default()
         };
-        self.wall.grid(12, self.viewport);
+        self.wall
+            .grid(12, self.output_size.unwrap_or(self.viewport));
         self.reset();
+        // A new folder starts with equal slots. Fit the grid to the selected
+        // files once their dimensions arrive. Restored layouts keep their geometry.
+        self.arrange();
     }
     pub fn reset(&mut self) {
         self.resize_at = None;
@@ -239,6 +250,7 @@ impl App {
         self.pool.files.clear();
         self.players.clear();
         self.selected = None;
+        self.layout_label = None;
         self.saved_list = Default::default();
         self.dirty = false;
         self.title.clear();
@@ -282,13 +294,14 @@ impl App {
         let p = Preset {
             dates: Default::default(),
             id: key,
-            name,
+            name: name.clone(),
             kind: self.save_kind,
             wall: self.wall.snapshot(self.save_kind),
         };
         self.store.change(self.owner(p.kind), id, Some(p))?;
         self.reload_presets();
         self.selected = Some(key);
+        self.layout_label = Some(name);
         self.dirty = false;
         Ok(())
     }
@@ -339,7 +352,8 @@ impl App {
     pub fn arrange(&mut self) {
         self.resize_at = None;
         self.job = None;
-        self.layout_needed = self.wall.settings.layout != Mode::Uniform;
+        self.layout_needed =
+            !self.wall.tiles.is_empty() && self.wall.settings.layout != Mode::Uniform;
     }
     pub(crate) fn display_area(&self, i: usize) -> layout::Area {
         let current = self.wall.tiles[i].area;
@@ -696,11 +710,12 @@ impl App {
             self.upcoming = None;
         }
         let preview_count = self.library.pictures.len();
+        let panel = self.preview_panel.take();
         self.library.pictures.retain(|(p, l), _| {
             if *l == 192 {
                 self.menu.is_some()
-                    || (self.settings && self.tab == Panel::History)
-                    || (self.settings && self.tab == Panel::Saved && preview_count < 512)
+                    || panel == Some(Panel::History)
+                    || (panel == Some(Panel::Saved) && preview_count < 512)
             } else if *l == POSTER {
                 keep.contains(p)
                     && !self
@@ -892,6 +907,7 @@ impl eframe::App for App {
         let dt = ctx.input(|i| i.unstable_dt.min(1.));
         let viewport = ctx.screen_rect().size().into();
         if self.viewport != viewport
+            && !self.wall.tiles.is_empty()
             && self.wall.settings.layout == Mode::Smart
             && !self.wall.manual
         {
@@ -903,7 +919,7 @@ impl eframe::App for App {
             self.keyboard = false
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.bench.is_none() {
-            if self.leave() {
+            if self.leave_workspace() {
                 self.dirty = false;
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)

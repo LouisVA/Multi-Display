@@ -45,6 +45,7 @@ The npm commands are convenience scripts. The application does not load JavaScri
 - `rust/output.rs` composes grid pixels for PNG and silent WebM output. `rust/display.rs` handles display changes and the Windows wireless picker.
 - `rust/workspace.rs` stores named workspaces in `workspaces.json`. It matches Windows monitor device paths when available. It uses physical desktop coordinates to place each part of a span. Frame compensation increases the space between complete columns and rows before the renderer clips the grid to each screen.
 - `rust/app/screens.rs` runs each separate grid with its own players, worker pool and playback limits. Mirror and Span reuse the main grid's media. The control window advances the shared rotation timer once per update. It passes the same deadline to each grid. File loading and individual video playback can still differ between grids.
+- `rust/app/targets.rs` lists each editable grid once. The Settings panel tracks the selected grid by its display key independently of the window that shows the panel. Screens manages the whole workspace. Live mode changes take effect after all output windows finish drawing the current frame.
 - `startup.json` holds the optional workspace name. The benchmark and copied windows skip this setting. Normal launches validate the workspace before opening output windows. A missing display leaves the workspace open for reassignment.
 - `rust/store.rs` scans sources and saves files with a temporary file and atomic replacement. A file lock serializes changes from multiple windows. `rust/legacy.rs` reads version 1 layout files without writing to the original location.
 - Native layouts record creation and update times in UTC milliseconds. An older Rust copy can recover missing dates from an Electron record with the same ID. The list shows local time and uses the update time when available.
@@ -96,7 +97,7 @@ The tests use the original `tests/layout-cases.json` fixtures to check full cove
 
 The original launcher used Electron to inject scripts into browser windows. An egui window has no browser document or preload bridge. The same `tests/electron-runner.cjs` now prepares the fixtures and starts the release executable. The preparation command verifies the executable and fixtures without running any cases. The full command opens the native application with an isolated profile. It runs 11 cases three times each.
 
-1. Load a 12-tile grid from 1,000 images. Allow 500 ms for the first grid, including two frame updates.
+1. Load a 12-tile grid from 1,000 images. Check the Smart and Crop defaults and full tile coverage. Allow 500 ms for the first grid, including Smart layout and two frame updates.
 2. Check that up to four workers measure 100 files.
 3. Check that the interface continues to update during Smart layout.
 4. Cancel obsolete layout work and switch to Uniform.
@@ -112,4 +113,4 @@ The editing checks also cover split, crop history, template scope, playback sett
 
 The native checks cover a different interface. They do not reproduce every assertion from the archived [Electron tests](../tests/electron-reference/). Some checks call the Rust model directly. Use a real Windows desktop to verify file dialogs, Explorer gestures, audible playback, mixed display scaling and wireless pairing. A simulated receiver cannot verify the physical connection.
 
-The optional Windows playback test with `MULTI_DISPLAY_TEST_MIRROR=1` also loads an independent image grid on an extended display. It checks the physical bounds of the output windows before and after switching to a span. It briefly covers all screens. The offline tests simulate additional monitors, negative coordinates, cloned screens and display changes.
+The optional Windows playback test with `MULTI_DISPLAY_TEST_MIRROR=1` also loads an independent image grid on an extended display. It checks the physical bounds of the output windows before and after switching to a span. On two screens it switches the running span back to independent grids. It checks the selected grid, Crop and Fit settings, secondary image and video progress. It briefly covers all screens. The offline tests simulate additional monitors, negative coordinates, cloned screens and display changes.

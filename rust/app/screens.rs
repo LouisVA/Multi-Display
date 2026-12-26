@@ -1,4 +1,5 @@
 use super::controls::{action, choice, section};
+use super::targets::Pair;
 use super::*;
 use crate::workspace::{self, Options, Output, Role, Workspace};
 use egui::{Context, Ui};
@@ -11,13 +12,28 @@ pub(super) struct Studio {
     pub(super) motion: Option<(egui::ViewportId, Instant)>,
     pub(super) roles: BTreeMap<String, Role>,
     pub(super) grids: BTreeMap<String, Box<App>>,
+    // None selects the main grid. An output window can edit any grid.
+    pub(super) editing: Option<String>,
+    pub(super) focus_name: bool,
+    next_pair: Option<Pair>,
     // Keep edits across role changes without keeping inactive players or workers.
-    inactive: BTreeMap<String, Wall>,
+    inactive: BTreeMap<String, InactiveGrid>,
     pub(super) outputs: Vec<Output>,
     pub(super) options: Options,
     elapsed: f32,
     name: String,
     names: Option<Vec<String>>,
+}
+
+// Returning from Span or Mirror must keep the layout name and save destination,
+// without retaining video decoders, directory watchers or background workers.
+struct InactiveGrid {
+    wall: Wall,
+    title: String,
+    label: Option<String>,
+    selected: Option<u128>,
+    kind: Save,
+    dirty: bool,
 }
 
 impl App {
@@ -31,14 +47,24 @@ impl App {
 
     pub(super) fn assign(&mut self, key: &str, role: Role) {
         if role == Role::Separate && !self.studio.grids.contains_key(key) {
-            let wall = self.studio.inactive.remove(key).unwrap_or_else(|| {
+            let mut grid = if let Some(saved) = self.studio.inactive.remove(key) {
+                let mut grid = self.separate_grid(saved.wall);
+                grid.title = saved.title;
+                grid.layout_label = saved.label;
+                grid.selected = saved.selected;
+                grid.save_kind = saved.kind;
+                grid.dirty = saved.dirty;
+                grid
+            } else {
                 let mut wall = self.wall.clone();
                 for t in &mut wall.tiles {
                     t.video.muted = true;
                 }
-                wall
-            });
-            let grid = self.separate_grid(wall);
+                self.separate_grid(wall)
+            };
+            if let Some(screen) = self.displays.screens.iter().find(|s| s.key == key) {
+                grid.viewport = [screen.width as f32, screen.height as f32];
+            }
             self.studio.grids.insert(key.to_owned(), grid);
         }
         if role == Role::Off {
@@ -49,8 +75,40 @@ impl App {
         if role != Role::Separate
             && let Some(grid) = self.studio.grids.remove(key)
         {
-            self.studio.inactive.insert(key.to_owned(), grid.wall);
+            if self.studio.editing.as_deref() == Some(key) {
+                self.studio.editing = None;
+            }
+            self.studio.inactive.insert(
+                key.to_owned(),
+                InactiveGrid {
+                    wall: grid.wall,
+                    title: grid.title,
+                    label: grid.layout_label,
+                    selected: grid.selected,
+                    kind: grid.save_kind,
+                    dirty: grid.dirty,
+                },
+            );
         }
+    }
+
+    pub(super) fn leave_workspace(&mut self) -> bool {
+        if !self.leave() {
+            return false;
+        }
+        let screens = &self.displays.screens;
+        for (key, grid) in &mut self.studio.grids {
+            let name = screens
+                .iter()
+                .find(|s| &s.key == key)
+                .map(|s| super::targets::screen_name(s, screens))
+                .unwrap_or_else(|| "Disconnected screen".into());
+            if !grid.confirm_leave(&name) {
+                self.studio.editing = Some(key.clone());
+                return false;
+            }
+        }
+        true
     }
 
     fn snapshot(&self) -> Workspace {
@@ -87,7 +145,7 @@ impl App {
             .remove(name)
             .ok_or_else(|| io::Error::other("Workspace no longer exists."))?;
         w.validate()?;
-        if !self.leave() {
+        if !self.leave_workspace() {
             return Ok(());
         }
         self.stop_outputs();
@@ -117,6 +175,11 @@ impl App {
             &self.studio.roles,
             self.studio.options.bezel,
         )?;
+        self.apply_outputs(outputs);
+        Ok(())
+    }
+
+    fn apply_outputs(&mut self, outputs: Vec<Output>) {
         self.studio.elapsed = 0.;
         self.output_size = outputs
             .iter()
@@ -134,7 +197,6 @@ impl App {
         }
         self.studio.outputs = outputs;
         self.studio.live = true;
-        Ok(())
     }
 
     pub(super) fn stop_outputs(&mut self) {
@@ -142,6 +204,7 @@ impl App {
             return;
         }
         self.studio.live = false;
+        self.studio.next_pair = None;
         self.studio.panel = None;
         self.studio.motion = None;
         self.rotation_due = None;
@@ -160,6 +223,15 @@ impl App {
     }
 
     pub(super) fn check_outputs(&mut self) {
+        if self
+            .studio
+            .editing
+            .as_ref()
+            .is_some_and(|key| !self.displays.screens.iter().any(|s| &s.key == key))
+        {
+            self.studio.editing = None;
+            self.tab = Panel::Screens;
+        }
         if self.studio.live
             && self.studio.outputs.iter().any(|o| {
                 !self.displays.screens.contains(&o.screen)
@@ -230,6 +302,49 @@ impl App {
                 break;
             }
         }
+        self.finish_pair_change(ctx);
+    }
+
+    // All windows must finish drawing the previous grid before its players are released.
+    pub(super) fn finish_pair_change(&mut self, ctx: &Context) {
+        if let Some(pair) = self.studio.next_pair.take() {
+            self.change_pair(pair);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn choose_pair(&mut self, pair: Pair) {
+        if self.studio.live {
+            self.studio.next_pair = Some(pair);
+        } else {
+            self.change_pair(pair);
+        }
+    }
+
+    fn change_pair(&mut self, pair: Pair) {
+        let Some((primary, other)) = self.pair_screens() else {
+            return;
+        };
+        let (a, b) = pair.roles();
+        let roles = BTreeMap::from([(primary.key.clone(), a), (other.key.clone(), b)]);
+        // Validate the new geometry before changing the current assignment.
+        let outputs =
+            match workspace::plan(&self.displays.screens, &roles, self.studio.options.bezel) {
+                Ok(outputs) => outputs,
+                Err(error) => {
+                    self.message = error.to_string();
+                    return;
+                }
+            };
+        for (key, role) in roles {
+            self.assign(&key, role);
+        }
+        if self.studio.live {
+            self.apply_outputs(outputs);
+            if let Some(id) = self.studio.panel {
+                self.select_output_grid(id);
+            }
+        }
     }
 
     fn names(&mut self) -> Vec<String> {
@@ -287,11 +402,16 @@ impl App {
     fn save_controls(&mut self, ui: &mut Ui) {
         section(ui, "Saved workspaces");
         let known = self.names();
-        ui.add(
+        let entry = ui.add(
             egui::TextEdit::singleline(&mut self.studio.name)
                 .hint_text("Workspace name")
+                .desired_width(ui.available_width())
                 .char_limit(80),
         );
+        if std::mem::take(&mut self.studio.focus_name) {
+            entry.request_focus();
+            entry.scroll_to_me(Some(egui::Align::Center));
+        }
         let name = self.studio.name.trim().to_owned();
         let existing = known.contains(&name);
         ui.horizontal_wrapped(|ui| {
@@ -325,6 +445,11 @@ impl App {
                     }
                     .into();
                     self.dirty &= !save;
+                    if save {
+                        for grid in self.studio.grids.values_mut() {
+                            grid.dirty = false;
+                        }
+                    }
                     if delete && self.startup.as_deref() == Some(&name) {
                         self.startup = None;
                     }
@@ -382,17 +507,27 @@ impl App {
         let screens = self.displays.screens.clone();
         let live = self.studio.live;
         let old = self.studio.options;
+        let pair = self.pair_screens().is_some();
+        if pair {
+            self.pair_buttons(ui);
+        }
+        let custom = self.current_pair().is_none() && !self.studio.roles.is_empty();
+        if !pair || custom {
+            self.assignments(ui, &screens);
+        }
+        if !self.studio.grids.is_empty() {
+            ui.small("Choose a screen to change its layout, framing or playback.");
+            self.grid_picker(ui, true);
+        }
         if live {
             ui.horizontal_wrapped(|ui| {
+                let paused =
+                    self.wall.paused && self.studio.grids.values().all(|grid| grid.wall.paused);
                 if ui
-                    .button(if self.wall.paused {
-                        "Resume all"
-                    } else {
-                        "Pause all"
-                    })
+                    .button(if paused { "Resume all" } else { "Pause all" })
                     .clicked()
                 {
-                    self.pause_grids(!self.wall.paused);
+                    self.pause_grids(!paused);
                 }
                 if ui.button("Shuffle all").clicked() {
                     self.shuffle();
@@ -404,100 +539,37 @@ impl App {
                     self.stop_outputs();
                 }
             });
-            ui.small("Press S on either screen to edit live. Stop outputs to reassign individual displays.");
+            ui.small("Press S on either screen to edit. Esc closes Settings first.");
         } else {
-            if screens.len() == 2
-                && self
-                    .studio
-                    .roles
-                    .keys()
-                    .all(|key| screens.iter().any(|s| s.key == *key))
-            {
-                section(ui, "Two-screen setup");
-                ui.horizontal_wrapped(|ui| {
-                    for (label, primary, other) in [
-                        ("Mirror both", Role::Mirror, Role::Mirror),
-                        ("Span both", Role::Span, Role::Span),
-                        ("Different grids", Role::Mirror, Role::Separate),
-                    ] {
-                        if ui.button(label).clicked() {
-                            for s in &screens {
-                                let role = if (s.x, s.y) == (0, 0) { primary } else { other };
-                                self.assign(&s.key, role);
-                            }
-                        }
-                    }
-                });
-            }
-            ui.small("Mirror repeats your grid. Span splits it across displays. Separate gives a display its own media and settings.");
             let label = egui::RichText::new("Start outputs")
                 .strong()
                 .color(egui::Color32::from_rgb(12, 40, 36));
             if ui
-                .add_sized(
-                    [ui.available_width(), 36.],
-                    egui::Button::new(label).fill(egui::Color32::from_rgb(114, 223, 198)),
-                )
+                .add_enabled_ui(!self.studio.roles.is_empty(), |ui| {
+                    ui.add_sized(
+                        [ui.available_width(), 36.],
+                        egui::Button::new(label).fill(egui::Color32::from_rgb(114, 223, 198)),
+                    )
+                })
+                .inner
                 .clicked()
             {
                 self.message.clear();
                 let result = self.start_outputs();
+                if result.is_ok() {
+                    self.settings = false;
+                }
                 self.note(result);
                 ctx.request_repaint();
             }
-            ui.small("Press S to edit live. Esc closes settings. Press Esc again to stop.");
+            ui.small(
+                "Press S on either screen to edit. Press Esc to stop when Settings is closed.",
+            );
         }
-        for (i, s) in screens.iter().enumerate() {
-            ui.push_id(&s.key, |ui| {
-                let title = if (s.x, s.y) == (0, 0) {
-                    "Primary".into()
-                } else if screens.len() == 2 {
-                    if s.x.unsigned_abs() >= s.y.unsigned_abs() {
-                        if s.x > 0 {
-                            "Right".into()
-                        } else {
-                            "Left".into()
-                        }
-                    } else if s.y > 0 {
-                        "Below".into()
-                    } else {
-                        "Above".into()
-                    }
-                } else {
-                    format!("Display {}", i + 1)
-                };
-                section(
-                    ui,
-                    &format!(
-                        "{}  ·  {} × {}   ({}, {})",
-                        title, s.width, s.height, s.x, s.y
-                    ),
-                );
-                let mut role = self.studio.roles.get(&s.key).copied().unwrap_or_default();
-                if live {
-                    ui.label(format!("{role:?}"));
-                } else if choice(
-                    ui,
-                    &mut role,
-                    &[Role::Off, Role::Mirror, Role::Separate, Role::Span],
-                ) {
-                    self.assign(&s.key, role);
-                }
-                if let Some(g) = self.studio.grids.get_mut(&s.key) {
-                    if action(ui, "Choose media folder")
-                        && let Some(path) = rfd::FileDialog::new().pick_folder()
-                    {
-                        g.viewport = [s.width as f32, s.height as f32];
-                        g.open(path);
-                    }
-                    ui.collapsing("Grid and folders", |ui| g.layout_settings(ui));
-                    ui.collapsing("Playback", |ui| g.playback_settings(ui, ctx));
-                    if !g.message.is_empty() {
-                        ui.label(&g.message);
-                    }
-                }
-            });
+        if pair && !custom {
+            ui.collapsing("Display assignments", |ui| self.assignments(ui, &screens));
         }
+        self.save_controls(ui);
         for (key, role) in self.studio.roles.clone() {
             if screens.iter().any(|s| s.key == key) {
                 continue;
@@ -515,6 +587,9 @@ impl App {
                     {
                         if let Some(grid) = self.studio.grids.remove(&key) {
                             self.studio.grids.insert(s.key.clone(), grid);
+                        }
+                        if self.studio.editing.as_ref() == Some(&key) {
+                            self.studio.editing = Some(s.key.clone());
                         }
                         self.studio.roles.remove(&key);
                         self.studio.roles.insert(s.key.clone(), role);
@@ -546,7 +621,6 @@ impl App {
             let result = self.apply_live_options(old);
             self.note(result);
         }
-        self.save_controls(ui);
         if !self.studio.live {
             ui.collapsing("Cast and single-screen controls", |ui| {
                 self.single_display(ui, ctx)
@@ -554,6 +628,36 @@ impl App {
             if self.displays.waiting.is_some() || self.displays.mirror.is_some() {
                 ui.label("Stop the single-screen output before starting a workspace.");
             }
+        }
+    }
+
+    fn assignments(&mut self, ui: &mut Ui, screens: &[crate::display::Screen]) {
+        ui.small(if self.studio.live {
+            "Stop outputs to reassign individual displays."
+        } else {
+            "Mirror shows the main grid. Span shares one wide grid. Separate gives a screen its own grid."
+        });
+        for s in screens {
+            ui.push_id(&s.key, |ui| {
+                let title = super::targets::screen_name(s, screens);
+                section(
+                    ui,
+                    &format!(
+                        "{title}  ·  {} × {}   ({}, {})",
+                        s.width, s.height, s.x, s.y
+                    ),
+                );
+                let mut role = self.studio.roles.get(&s.key).copied().unwrap_or_default();
+                if self.studio.live {
+                    ui.label(format!("{role:?}"));
+                } else if choice(
+                    ui,
+                    &mut role,
+                    &[Role::Off, Role::Mirror, Role::Separate, Role::Span],
+                ) {
+                    self.assign(&s.key, role);
+                }
+            });
         }
     }
 }

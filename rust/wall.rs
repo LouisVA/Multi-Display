@@ -78,7 +78,7 @@ fn enabled() -> bool {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            layout: Mode::Uniform,
+            layout: Mode::default(),
             play: Play::Slideshow,
             filter: Kind::Mixed,
             gap: 2.,

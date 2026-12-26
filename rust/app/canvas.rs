@@ -233,6 +233,12 @@ impl App {
         };
         self.studio.motion = None;
         self.menu = None;
+        if self.studio.panel.is_some() {
+            self.select_output_grid(id);
+            if self.tab == Panel::Screens {
+                self.tab = Panel::Layout;
+            }
+        }
         if self.studio.panel.is_some() && ctx.viewport_id() != id {
             ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
         }
@@ -251,6 +257,9 @@ impl App {
             }
             if ctx.input(|i| i.key_pressed(Key::Space)) {
                 self.pause_grids(!self.wall.paused);
+            }
+            if self.studio.panel == Some(id) {
+                self.settings_undo(ctx);
             }
         }
         if self.studio.panel == Some(id) {
@@ -284,7 +293,7 @@ impl App {
                     .anchor(Align2::RIGHT_TOP, vec2(-14., 14.))
                     .movable(false)
                     .show(ctx, |ui| {
-                        let response = ui.add_sized([128., 36.], Button::new("⚙  Settings   S"));
+                        let response = ui.add_sized([128., 36.], Button::new("Settings   S"));
                         if response.hovered() {
                             self.studio.motion = Some((id, Instant::now()));
                         }
@@ -394,14 +403,7 @@ impl App {
                 self.wall.paused ^= true;
             }
         }
-        if ctx.input(|i| i.modifiers.command) {
-            if key(Key::Z) {
-                self.travel(false)
-            }
-            if key(Key::Y) {
-                self.travel(true)
-            }
-        }
+        self.settings_undo(ctx);
         if key(Key::Tab) {
             self.focus = if self.keyboard {
                 (self.focus + 1) % self.wall.tiles.len()
@@ -430,6 +432,7 @@ impl App {
         if key(Key::H) {
             self.settings = !(self.settings && self.tab == Panel::History);
             self.tab = Panel::History;
+            self.studio.editing = None;
             self.recent.target = i;
             self.menu = None;
         }
@@ -493,7 +496,8 @@ impl App {
         if !files.is_empty() {
             if self.wall.tiles.is_empty() {
                 self.wall.folders.clear();
-                self.wall.grid(files.len(), self.viewport)
+                self.wall.grid(files.len(), self.viewport);
+                self.arrange();
             }
             self.edit();
             self.wall.drop_files(self.hover.unwrap_or(0), files);
