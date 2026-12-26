@@ -73,11 +73,24 @@ fn main() -> eframe::Result {
                     .find(|s| (s.x, s.y) != (0, 0) && s.key != key);
             }
         }
-    } else if let Some(path) = arg
-        && let Ok(p) = std::path::absolute(path)
-        && p.is_dir()
-    {
-        app.open(p)
+    } else {
+        let named = arg.as_deref() == Some(std::ffi::OsStr::new("--workspace"));
+        let requested = named.then(|| {
+            args.next()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
+        });
+        if let Err(e) = app.launch_workspace(requested, arg.is_none()) {
+            app.message = e.to_string();
+        }
+        if !named
+            && let Some(path) = arg
+            && let Ok(p) = std::path::absolute(path)
+            && p.is_dir()
+        {
+            app.open(p)
+        }
     }
     eframe::run_native(
         "Multi-Display",

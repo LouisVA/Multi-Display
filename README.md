@@ -75,6 +75,16 @@ Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** to control 
 
 Select **Open a workspace** on the welcome screen or in **Screens** to restore your saved grids. If a display disconnects or moves, the app stops the outputs. Reconnect the display or move its assignment to a free screen. Select **Update workspace** to save changes.
 
+### Workspace options in 2.1
+
+Stop the outputs before you change these settings. Save the workspace again to keep your changes.
+
+- **Rotate grids together** changes unlocked tiles on a shared timer of 3 to 120 seconds. It overrides individual rotation times in Slideshow and Dynamic modes. **Pause all** stops the timer. Static grids, locked tiles and video sections keep their content. Independent videos keep their own playback speeds. Mirror and Span share the main grid's video frames.
+- **Monitor frame compensation** hides part of the picture behind the borders between displays in a span. Enter the combined width of two adjoining borders in physical pixels under **Between columns**. Use **Between rows** for stacked screens. Leave both at zero for continuous output.
+- **Start this saved workspace when the app opens** uses the saved copy on the next normal launch. It does not change Windows startup settings. Press **Esc** to stop the outputs. Select **Turn off automatic start** in **Screens** to clear this setting.
+
+To open one workspace from a Windows shortcut, append `--workspace "Desk"` to the executable path. Replace `Desk` with the workspace name. A folder argument or a named workspace takes priority over automatic start. If a display is missing, the app leaves the outputs off.
+
 ## Playback and output
 
 Use **Settings → Playback → Crossfade** to blend photos, GIFs and videos during rotation, shuffle and browsing. The default is 400 milliseconds. Set it to 0 for an immediate change or increase it to 1,500 milliseconds for a slower fade.
@@ -103,6 +113,8 @@ The app creates one copy at a time. It skips videos longer than 30 minutes. The 
 If an FFmpeg reader stops unexpectedly, the app keeps the last frame on screen and tries to resume from the original file. After two restarts in quick succession, it reports the error if playback fails again.
 
 ### Read the performance overlay
+
+For a workspace, the tile counts describe the main grid. Separate grids have their own players. Their work also uses processor time and memory in the same app.
 
 The overlay appears only in the control window. It updates about once a second. Use **F3** to hide it. Automatic scaling can still use the counters when two or more Windows players are active.
 

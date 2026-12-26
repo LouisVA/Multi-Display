@@ -252,6 +252,7 @@ impl eframe::App for Check {
                         self.app.studio.roles.len()
                     );
                     self.app.stop_outputs();
+                    self.phase = 14;
                     self.done.set(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }

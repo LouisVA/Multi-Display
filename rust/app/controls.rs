@@ -127,6 +127,7 @@ impl App {
                     ui.add_space(9.);
                     self.workspace_picker(ui);
                     ui.weak("Or drop files here");
+                    ui.small(concat!("Rust ", env!("CARGO_PKG_VERSION")));
                 });
             });
     }

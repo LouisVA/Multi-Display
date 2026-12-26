@@ -48,6 +48,8 @@ pub struct App {
     pub job: Option<layout::Job>,
     pub displays: Displays,
     studio: screens::Studio,
+    startup: Option<String>,
+    rotation_due: Option<f32>,
     output_size: Option<[f32; 2]>,
     satellite: bool,
     pub loading: Option<Receiver<Vec<PathBuf>>>,
@@ -113,6 +115,8 @@ impl App {
             job: None,
             displays: Displays::default(),
             studio: Default::default(),
+            startup: None,
+            rotation_due: None,
             output_size: None,
             satellite: false,
             loading: None,
@@ -487,6 +491,7 @@ impl App {
                 || self.merge.contains(&i)
                 || self.swap == Some(i);
             let interval = t.rules.seconds;
+            let timed = interval != 0 || self.rotation_due.is_some();
             if video {
                 let Some(&meta) = self.library.info.get(p) else {
                     continue;
@@ -595,12 +600,12 @@ impl App {
                     continue;
                 }
                 let section = v.end > v.start;
-                if !fixed && !section && !s.video_loop && interval == 0 {
+                if !fixed && !section && !s.video_loop && !timed {
                     consider(i, (meta.duration - v.time) / v.speed);
                 }
                 let full_end = meta.duration > 0. && v.time >= meta.duration;
                 if player.ended || full_end || (section && v.time >= v.end) {
-                    if !fixed && !section && !s.video_loop && interval == 0 {
+                    if !fixed && !section && !s.video_loop && !timed {
                         rotate.push(i)
                     }
                     if !section && (full_end && !player.ended || player.native()) {
@@ -611,11 +616,18 @@ impl App {
                         Player::seek(&mut self.players, i, v.time);
                     }
                 }
-                if section || interval == 0 {
+                if section || !timed {
                     continue;
                 }
             }
             if !fixed {
+                if let Some(remaining) = self.rotation_due {
+                    consider(i, remaining);
+                    if remaining <= 0. {
+                        rotate.push(i);
+                    }
+                    continue;
+                }
                 t.elapsed += dt;
                 let total = if interval == 0 {
                     s.seconds
@@ -746,6 +758,9 @@ impl App {
             );
         }
         if !self.wall.paused && self.wall.settings.play != Play::Static {
+            if let Some(remaining) = self.rotation_due {
+                return delay.min((remaining * 1000.).max(16.) as u64);
+            }
             for tile in self.wall.tiles.iter().filter(|t| !t.locked) {
                 let interval = if tile.rules.seconds == 0 {
                     self.wall.settings.seconds

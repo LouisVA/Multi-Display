@@ -19,8 +19,16 @@ pub enum Role {
     Span,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Options {
+    pub interval: u32,
+    pub bezel: [u32; 2],
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default)]
+    pub options: Options,
     pub main: Wall,
     pub roles: BTreeMap<String, Role>,
     pub grids: BTreeMap<String, Wall>,
@@ -29,6 +37,13 @@ pub struct Workspace {
 impl Workspace {
     pub fn validate(&self) -> io::Result<()> {
         store::validate(&self.main)?;
+        if !matches!(self.options.interval, 0 | 3..=120)
+            || self.options.bezel.iter().any(|&v| v > 500)
+        {
+            return Err(io::Error::other(
+                "Invalid workspace timing or frame spacing.",
+            ));
+        }
         if self.roles.len() > 16
             || self.roles.is_empty()
             || self.roles.iter().any(|(key, role)| {
@@ -51,6 +66,23 @@ impl Workspace {
 }
 
 impl Store {
+    pub fn startup(&self) -> io::Result<Option<String>> {
+        match store::read(&self.0.join("startup.json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result,
+        }
+    }
+
+    pub fn set_startup(&self, name: Option<&str>) -> io::Result<()> {
+        if let Some(name) = name {
+            self.workspaces()?
+                .get(name)
+                .ok_or_else(|| io::Error::other("Save the workspace first."))?
+                .validate()?;
+        }
+        store::write(&self.0.join("startup.json"), &name)
+    }
+
     pub fn workspaces(&self) -> io::Result<BTreeMap<String, Workspace>> {
         match store::read(&self.0.join("workspaces.json")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -87,6 +119,9 @@ impl Store {
             w.validate()?;
             saved.insert(name.to_owned(), w);
         } else {
+            if self.startup()?.as_deref() == Some(name) {
+                self.set_startup(None)?;
+            }
             saved.remove(name);
         }
         store::write(&self.0.join("workspaces.json"), &saved)
@@ -102,10 +137,13 @@ pub struct Output {
     pub size: [f32; 2],
 }
 
-pub fn plan(screens: &[Screen], roles: &BTreeMap<String, Role>) -> io::Result<Vec<Output>> {
+pub fn plan(
+    screens: &[Screen],
+    roles: &BTreeMap<String, Role>,
+    bezel: [u32; 2],
+) -> io::Result<Vec<Output>> {
     let mut origins = HashSet::new();
     let mut outputs = Vec::new();
-    let mut bounds = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
     let mut spans = 0;
     for (key, role) in roles {
         if *role == Role::Off {
@@ -127,11 +165,6 @@ pub fn plan(screens: &[Screen], roles: &BTreeMap<String, Role>) -> io::Result<Ve
         }
         if *role == Role::Span {
             spans += 1;
-            let (x, y) = (i64::from(s.x), i64::from(s.y));
-            bounds[0] = bounds[0].min(x);
-            bounds[1] = bounds[1].min(y);
-            bounds[2] = bounds[2].max(x + i64::from(s.width));
-            bounds[3] = bounds[3].max(y + i64::from(s.height));
         }
         outputs.push(Output {
             screen: s.clone(),
@@ -145,15 +178,38 @@ pub fn plan(screens: &[Screen], roles: &BTreeMap<String, Role>) -> io::Result<Ve
             "Assign at least one display. A span needs two or more displays.",
         ));
     }
-    for o in outputs.iter_mut().filter(|o| o.role == Role::Span) {
-        o.origin = [
-            (bounds[0] - i64::from(o.screen.x)) as f32,
-            (bounds[1] - i64::from(o.screen.y)) as f32,
-        ];
-        o.size = [
-            (bounds[2] - bounds[0]) as f32,
-            (bounds[3] - bounds[1]) as f32,
-        ];
+    for (axis, gap) in bezel.into_iter().enumerate() {
+        // Count complete, non-overlapping columns or rows before each screen.
+        // A small vertical offset between neighbours does not add a row.
+        let mut spans: Vec<_> = outputs
+            .iter_mut()
+            .filter(|o| o.role == Role::Span)
+            .collect();
+        let start = |s: &Screen| i64::from(if axis == 0 { s.x } else { s.y });
+        spans.sort_by_key(|o| start(&o.screen));
+        let Some(first) = spans.first() else {
+            break;
+        };
+        let left = start(&first.screen);
+        let mut ends = Vec::<(i64, i64)>::new();
+        let mut extent = 0;
+        for o in &mut spans {
+            let x = start(&o.screen);
+            let width = o.size[axis] as i64;
+            let offset = ends
+                .iter()
+                .filter(|(end, _)| *end <= x)
+                .map(|(_, previous)| previous + i64::from(gap))
+                .max()
+                .unwrap_or(0);
+            ends.push((x + width, offset));
+            let relative = x - left + offset;
+            o.origin[axis] = -(relative as f32);
+            extent = extent.max(relative + width);
+        }
+        for o in spans {
+            o.size[axis] = extent as f32;
+        }
     }
     Ok(outputs)
 }
@@ -175,6 +231,24 @@ pub(crate) fn screen(id: &str, x: i32, y: i32) -> Screen {
 mod tests {
     use super::*;
     #[test]
+    fn frame_spacing_counts_each_column_and_row_once() {
+        let screens = [
+            screen("a", -1920, 0),
+            screen("b", 0, 0),
+            screen("c", 1920, 0),
+            screen("d", 0, 1080),
+        ];
+        let roles = screens
+            .iter()
+            .map(|s| (s.key.clone(), Role::Span))
+            .collect();
+        let p = plan(&screens, &roles, [20, 10]).unwrap();
+        assert_eq!(p[2].origin, [-3880., 0.]);
+        assert_eq!(p[3].origin, [-1940., -1090.]);
+        assert!(p.iter().all(|o| o.size == [5800., 2170.]));
+    }
+
+    #[test]
     fn span_preserves_physical_offsets_and_excludes_other_grids() {
         let screens = [
             screen("a", -1920, -97),
@@ -188,21 +262,25 @@ mod tests {
             ("c".into(), Role::Separate),
             ("d".into(), Role::Mirror),
         ]);
-        let p = plan(&screens, &roles).unwrap();
+        let p = plan(&screens, &roles, [0, 0]).unwrap();
         assert_eq!(p[0].origin, [0., 0.]);
         assert_eq!(p[1].origin, [-1920., -97.]);
         assert_eq!(p[0].size, [3840., 1177.]);
         assert_eq!(p[2].size, [1920., 1080.]);
         assert_eq!(p[3].origin, [0., 0.]);
+        let compensated = plan(&screens, &roles, [45, 20]).unwrap();
+        assert_eq!(compensated[1].origin, [-1965., -97.]);
+        assert_eq!(compensated[0].size, [3885., 1177.]);
+        assert_eq!(compensated[3].size, [1920., 1080.]);
     }
 
     #[test]
     fn refuse_missing_or_cloned_screens_and_incomplete_spans() {
         let screens = [screen("a", 0, 0), screen("b", 0, 0)];
         let mut roles = BTreeMap::from([("a".into(), Role::Mirror)]);
-        assert!(plan(&screens, &roles).is_err());
-        assert!(plan(&screens[1..], &roles).is_err());
+        assert!(plan(&screens, &roles, [0, 0]).is_err());
+        assert!(plan(&screens[1..], &roles, [0, 0]).is_err());
         roles.insert("a".into(), Role::Span);
-        assert!(plan(&screens[..1], &roles).is_err());
+        assert!(plan(&screens[..1], &roles, [0, 0]).is_err());
     }
 }
