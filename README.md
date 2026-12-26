@@ -7,7 +7,7 @@ The desktop application and interface use Rust and egui. Both Windows x64 packag
 ## Start on Windows
 
 1. Run `Multi-Display-Rust-Setup.exe` and open **Multi-Display Rust** from Start. For portable use, extract all of `Multi-Display-Rust-Portable.zip`. Keep the `ffmpeg` folder next to `multi-display.exe` when you move the app.
-2. Select **Open media folder** or drop local files on the window.
+2. Select **Open media folder**, drop local files on the window or select **Open Electron layout**.
 3. Move the pointer to see the tile controls. Select **•••** to edit a tile.
 4. Press **S** to open Settings.
 
@@ -60,7 +60,7 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 1. Select **Extend** in Windows display settings.
 2. Open a media folder in Multi-Display.
 3. Go to **Settings → Screens**.
-4. Choose a role for each display. Use the resolution and desktop coordinates to identify it. The primary display starts at (0, 0).
+4. Choose **Mirror both** for the same grid on both screens. Choose **Span both** for one wide grid or **Different grids** to choose a separate folder for the second screen. You can also choose a role for each display. The primary display starts at (0, 0).
 5. Enter a name and select **Save workspace**.
 6. Select **Start outputs**.
 
@@ -71,13 +71,15 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 | Separate | A copy of the main grid with sound muted. Use **Choose media folder**, **Grid and folders** and **Playback** to change it independently. |
 | Span | One part of the main grid. Select at least two screens. Windows display positions determine the visible areas. |
 
-Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** to control all grids. Press **Esc** or double-click an output to stop the workspace. This also works when the output covers the controls.
+Press **S** on either output to open Settings during playback. You can also move the pointer and click **Settings** at the top right. Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** to control all grids. Press **S** again to hide the panel. **Esc** closes the panel first. With the panel closed, press **Esc** or double-click an output to stop the workspace.
 
 Select **Open a workspace** on the welcome screen or in **Screens** to restore your saved grids. If a display disconnects or moves, the app stops the outputs. Reconnect the display or move its assignment to a free screen. Select **Update workspace** to save changes.
 
 ### Workspace options in 2.1
 
-Stop the outputs before you change these settings. Save the workspace again to keep your changes.
+[View the two-screen settings](docs/settings-screens.png)
+
+You can change timing and frame compensation during playback. Stop the outputs to reassign displays. Save the workspace again to keep your changes.
 
 - **Rotate grids together** changes unlocked tiles on a shared timer of 3 to 120 seconds. It overrides individual rotation times in Slideshow and Dynamic modes. **Pause all** stops the timer. Static grids, locked tiles and video sections keep their content. Independent videos keep their own playback speeds. Mirror and Span share the main grid's video frames.
 - **Monitor frame compensation** hides part of the picture behind the borders between displays in a span. Enter the combined width of two adjoining borders in physical pixels under **Between columns**. Use **Between rows** for stacked screens. Leave both at zero for continuous output.
@@ -133,7 +135,7 @@ GIFs play in the grid and on the mirrored display. Press Space to pause or resum
 
 Videos start muted. Open **Video controls** and clear **Muted** for sound. You can pause, seek, set the speed or set a loop start and end. The default audio setting allows one audible video.
 
-In **Playback**, select **Move here**, **New window**, or **Show grid** for a Windows display. The mirror shares the decoded frames and excludes controls. An independent window starts with a copy of the current grid.
+Go to **Screens → Cast and single-screen controls** to select **Move here**, **New window**, or **Show grid** for a Windows display. The mirror shares the decoded frames and excludes controls. An independent window starts with a copy of the current grid.
 
 To connect a wireless display, select **Cast** and choose a receiver in the Windows picker. Windows may switch to an extended desktop. Select **Stop showing grid** to disconnect the receiver that the app connected.
 
@@ -141,7 +143,15 @@ Choose an export width of 1920, 2560 or 3840 pixels. **Save PNG** captures the g
 
 ## Save and resume
 
-In **Saved**, select a saved name to load it. Hover over the name for a preview. Choose a save mode before you select **Save new** or **Overwrite**.
+[View the saved layouts panel](docs/settings-saved.png)
+
+In **Saved**, select a layout to load it. Hover over it for a preview. The newest saves appear first. Each row shows the local save time, tile count and framing. An unnamed layout uses its timestamp as the title. Older Rust saves without a timestamp show **Date unavailable** when the original date cannot be recovered.
+
+Choose **Open Electron layout** on the welcome screen or **Saved → Electron layouts** while a grid is open. Search by date, name or folder. You can open a layout from another folder without first opening the folder. Select **Save new** to make a Rust copy. Electron files stay unchanged.
+
+In **Layout → Framing**, **Crop** fills each tile and **Fit** shows the entire picture at normal zoom. A saved tile can override this setting. Select **Use grid framing** to remove individual Fit and Crop choices while keeping each tile's zoom and position. Use **Reset framing** in the tile menu to clear those adjustments too. A wider screen or a span changes the shape of the tiles.
+
+Choose a save mode before you select **Save new** or **Overwrite**.
 
 - **Layout** keeps settings, sources, geometry and locked files.
 - **Exact** also keeps unlocked files, crops, video positions and playback settings.
@@ -149,6 +159,6 @@ In **Saved**, select a saved name to load it. Hover over the name for a preview.
 
 The first folder owns the saved layouts. The app stores file references. It does not copy your media. Deleting a saved layout leaves the current grid open. Select **Remember for next launch** or close the main window to save a session. Select **Resume last session** on the welcome screen.
 
-On Windows, Rust data lives in `%LOCALAPPDATA%\Multi-Display-Rust`. If a folder or template list has no Rust save file, the app looks for version 1 layouts under `%APPDATA%\Multi-Display`. The first edit saves the converted list separately. The old Electron session and favourites remain in Electron storage.
+On Windows, Rust data lives in `%LOCALAPPDATA%\Multi-Display-Rust`. If a folder or template list has no Rust save file, the app looks for version 1 layouts under `%APPDATA%\Multi-Display`. The first edit saves the converted list separately. **Electron layouts** still shows the originals. The app does not read the Electron browser database or sync session changes.
 
 See [Development and testing](docs/development.md) for build and benchmark instructions.

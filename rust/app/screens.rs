@@ -7,11 +7,13 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Studio {
     pub(super) live: bool,
+    pub(super) panel: Option<egui::ViewportId>,
+    pub(super) motion: Option<(egui::ViewportId, Instant)>,
     pub(super) roles: BTreeMap<String, Role>,
     pub(super) grids: BTreeMap<String, Box<App>>,
     // Keep edits across role changes without keeping inactive players or workers.
     inactive: BTreeMap<String, Wall>,
-    outputs: Vec<Output>,
+    pub(super) outputs: Vec<Output>,
     pub(super) options: Options,
     elapsed: f32,
     name: String,
@@ -140,6 +142,8 @@ impl App {
             return;
         }
         self.studio.live = false;
+        self.studio.panel = None;
+        self.studio.motion = None;
         self.rotation_due = None;
         self.studio.outputs.clear();
         if self.output_size.take().is_some() {
@@ -216,13 +220,9 @@ impl App {
     }
 
     pub(super) fn show_outputs(&mut self, ctx: &Context) {
-        for o in &self.studio.outputs {
-            let source = self
-                .studio
-                .grids
-                .get(&o.screen.key)
-                .map_or(&*self, Box::as_ref);
-            if source.output_window(ctx, &o.screen, Some(o)) {
+        // A live Settings panel can update the span or stop all the outputs.
+        for o in self.studio.outputs.clone() {
+            if self.output_window(ctx, &o.screen, Some(&o)) || !self.studio.live {
                 self.stop_outputs();
                 self.settings = true;
                 self.tab = Panel::Screens;
@@ -349,90 +349,138 @@ impl App {
         self.workspace_picker(ui);
     }
 
-    fn pause_grids(&mut self, paused: bool) {
+    pub(super) fn pause_grids(&mut self, paused: bool) {
         self.wall.paused = paused;
         for g in self.studio.grids.values_mut() {
             g.wall.paused = paused;
         }
     }
 
-    pub(super) fn screens_panel(&mut self, ui: &mut Ui, ctx: &Context) {
-        section(ui, "Workspace controls");
-        if self.studio.live {
-            if action(ui, "Stop outputs") {
-                self.stop_outputs();
+    fn apply_live_options(&mut self, old: Options) -> io::Result<()> {
+        if old.interval != self.studio.options.interval {
+            self.studio.elapsed = 0.;
+            self.rotation_due = None;
+            for g in self.studio.grids.values_mut() {
+                g.rotation_due = None;
             }
-        } else if action(ui, "Start outputs") {
-            let result = self.start_outputs();
-            self.note(result);
-            ctx.request_repaint();
         }
-        ui.small("Press Esc or double-click an output to stop all outputs.");
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Pause all").clicked() {
-                self.pause_grids(true);
+        if old.bezel != self.studio.options.bezel {
+            let outputs = workspace::plan(
+                &self.displays.screens,
+                &self.studio.roles,
+                self.studio.options.bezel,
+            )?;
+            if let Some(span) = outputs.iter().find(|o| o.role == Role::Span) {
+                self.output_size = Some(span.size);
+                self.resize_at = Some(Instant::now());
             }
-            if ui.button("Resume all").clicked() {
-                self.pause_grids(false);
-            }
-            if ui.button("Shuffle all").clicked() {
-                self.shuffle();
-                for g in self.studio.grids.values_mut() {
-                    g.shuffle();
-                }
-            }
-        });
-        ui.small("Mirror shows the main grid. Span joins screens in the Windows layout. Separate gives a screen its own grid.");
+            self.studio.outputs = outputs;
+        }
+        Ok(())
+    }
+    pub(super) fn screens_panel(&mut self, ui: &mut Ui, ctx: &Context) {
         let screens = self.displays.screens.clone();
         let live = self.studio.live;
-        ui.add_enabled_ui(!live, |ui| {
-            let options = &mut self.studio.options;
-            let mut sync = options.interval != 0;
-            if ui.checkbox(&mut sync, "Rotate grids together").changed() {
-                options.interval = if sync { 10 } else { 0 };
+        let old = self.studio.options;
+        if live {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(if self.wall.paused {
+                        "Resume all"
+                    } else {
+                        "Pause all"
+                    })
+                    .clicked()
+                {
+                    self.pause_grids(!self.wall.paused);
+                }
+                if ui.button("Shuffle all").clicked() {
+                    self.shuffle();
+                    for g in self.studio.grids.values_mut() {
+                        g.shuffle();
+                    }
+                }
+                if ui.button("Stop outputs").clicked() {
+                    self.stop_outputs();
+                }
+            });
+            ui.small("Press S on either screen to edit live. Stop outputs to reassign individual displays.");
+        } else {
+            if screens.len() == 2
+                && self
+                    .studio
+                    .roles
+                    .keys()
+                    .all(|key| screens.iter().any(|s| s.key == *key))
+            {
+                section(ui, "Two-screen setup");
+                ui.horizontal_wrapped(|ui| {
+                    for (label, primary, other) in [
+                        ("Mirror both", Role::Mirror, Role::Mirror),
+                        ("Span both", Role::Span, Role::Span),
+                        ("Different grids", Role::Mirror, Role::Separate),
+                    ] {
+                        if ui.button(label).clicked() {
+                            for s in &screens {
+                                let role = if (s.x, s.y) == (0, 0) { primary } else { other };
+                                self.assign(&s.key, role);
+                            }
+                        }
+                    }
+                });
             }
-            if sync {
-                ui.add(egui::Slider::new(&mut options.interval, 3..=120).text("Seconds"));
-                ui.small("Unlocked tiles rotate together in Slideshow and Dynamic modes.");
+            ui.small("Mirror repeats your grid. Span splits it across displays. Separate gives a display its own media and settings.");
+            let label = egui::RichText::new("Start outputs")
+                .strong()
+                .color(egui::Color32::from_rgb(12, 40, 36));
+            if ui
+                .add_sized(
+                    [ui.available_width(), 36.],
+                    egui::Button::new(label).fill(egui::Color32::from_rgb(114, 223, 198)),
+                )
+                .clicked()
+            {
+                self.message.clear();
+                let result = self.start_outputs();
+                self.note(result);
+                ctx.request_repaint();
             }
-            if self.studio.roles.values().any(|&r| r == Role::Span) {
-                section(ui, "Monitor frame compensation");
-                ui.small("Hide pixels behind the frames between adjacent screens.");
-                ui.add(
-                    egui::Slider::new(&mut options.bezel[0], 0..=500).text("Between columns (px)"),
-                );
-                ui.add(egui::Slider::new(&mut options.bezel[1], 0..=500).text("Between rows (px)"));
-            }
-        });
+            ui.small("Press S to edit live. Esc closes settings. Press Esc again to stop.");
+        }
         for (i, s) in screens.iter().enumerate() {
             ui.push_id(&s.key, |ui| {
+                let title = if (s.x, s.y) == (0, 0) {
+                    "Primary".into()
+                } else if screens.len() == 2 {
+                    if s.x.unsigned_abs() >= s.y.unsigned_abs() {
+                        if s.x > 0 {
+                            "Right".into()
+                        } else {
+                            "Left".into()
+                        }
+                    } else if s.y > 0 {
+                        "Below".into()
+                    } else {
+                        "Above".into()
+                    }
+                } else {
+                    format!("Display {}", i + 1)
+                };
                 section(
                     ui,
                     &format!(
-                        "{} · {} × {} · ({}, {}){}",
-                        i + 1,
-                        s.width,
-                        s.height,
-                        s.x,
-                        s.y,
-                        if (s.x, s.y) == (0, 0) {
-                            " · Primary"
-                        } else {
-                            ""
-                        }
+                        "{}  ·  {} × {}   ({}, {})",
+                        title, s.width, s.height, s.x, s.y
                     ),
                 );
                 let mut role = self.studio.roles.get(&s.key).copied().unwrap_or_default();
-                if ui
-                    .add_enabled_ui(!live, |ui| {
-                        choice(
-                            ui,
-                            &mut role,
-                            &[Role::Off, Role::Mirror, Role::Separate, Role::Span],
-                        )
-                    })
-                    .inner
-                {
+                if live {
+                    ui.label(format!("{role:?}"));
+                } else if choice(
+                    ui,
+                    &mut role,
+                    &[Role::Off, Role::Mirror, Role::Separate, Role::Span],
+                ) {
                     self.assign(&s.key, role);
                 }
                 if let Some(g) = self.studio.grids.get_mut(&s.key) {
@@ -478,7 +526,35 @@ impl App {
                 }
             });
         }
+        section(ui, "Timing");
+        let options = &mut self.studio.options;
+        let mut sync = options.interval != 0;
+        if ui.checkbox(&mut sync, "Rotate grids together").changed() {
+            options.interval = if sync { 10 } else { 0 };
+        }
+        if sync {
+            ui.add(egui::Slider::new(&mut options.interval, 3..=120).text("Seconds"));
+            ui.small("Unlocked tiles rotate together in Slideshow and Dynamic modes.");
+        }
+        if self.studio.roles.values().any(|&r| r == Role::Span) {
+            section(ui, "Monitor frame compensation");
+            ui.small("Hide pixels behind the frames between adjacent screens.");
+            ui.add(egui::Slider::new(&mut options.bezel[0], 0..=500).text("Column gap (px)"));
+            ui.add(egui::Slider::new(&mut options.bezel[1], 0..=500).text("Row gap (px)"));
+        }
+        if live && old != self.studio.options {
+            let result = self.apply_live_options(old);
+            self.note(result);
+        }
         self.save_controls(ui);
+        if !self.studio.live {
+            ui.collapsing("Cast and single-screen controls", |ui| {
+                self.single_display(ui, ctx)
+            });
+            if self.displays.waiting.is_some() || self.displays.mirror.is_some() {
+                ui.label("Stop the single-screen output before starting a workspace.");
+            }
+        }
     }
 }
 

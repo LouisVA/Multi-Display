@@ -19,10 +19,13 @@ use std::{
 mod canvas;
 mod controls;
 mod fade;
+#[cfg(test)]
+mod panel_test;
 mod recent;
+mod saved;
 mod screens;
 
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Hash)]
 enum Panel {
     #[default]
     Layout,
@@ -78,6 +81,7 @@ pub struct App {
     sort: bool,
     filter: Kind,
     presets: Vec<Preset>,
+    saved_list: saved::Browser,
     selected: Option<u128>,
     title: String,
     save_kind: Save,
@@ -145,6 +149,7 @@ impl App {
             sort: false,
             filter: Kind::Mixed,
             presets: vec![],
+            saved_list: Default::default(),
             selected: None,
             title: String::new(),
             save_kind: Save::Layout,
@@ -234,6 +239,7 @@ impl App {
         self.pool.files.clear();
         self.players.clear();
         self.selected = None;
+        self.saved_list = Default::default();
         self.dirty = false;
         self.title.clear();
         self.message.clear();
@@ -241,6 +247,7 @@ impl App {
         self.scan();
     }
     fn reload_presets(&mut self) {
+        self.saved_list.electron = false;
         self.presets.clear();
         for folder in [self.wall.folders.first().map(PathBuf::as_path), None] {
             if folder.is_none() && !self.presets.is_empty() && self.wall.folders.is_empty() {
@@ -254,6 +261,8 @@ impl App {
                 break;
             }
         }
+        self.presets
+            .sort_by_key(|p| std::cmp::Reverse(p.dates.saved()));
     }
     fn owner(&self, kind: Save) -> Option<&Path> {
         if kind == Save::Template {
@@ -271,6 +280,7 @@ impl App {
             self.title.trim().chars().take(80).collect()
         };
         let p = Preset {
+            dates: Default::default(),
             id: key,
             name,
             kind: self.save_kind,

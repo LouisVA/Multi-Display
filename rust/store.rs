@@ -32,8 +32,40 @@ pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     tmp.persist(path)?;
     Ok(())
 }
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Debug)]
+pub struct Dates {
+    pub created: Option<i64>,
+    pub updated: Option<i64>,
+}
+
+impl Dates {
+    pub fn from_electron(created: &str, updated: &str) -> Self {
+        let parse = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|t| t.timestamp_millis())
+        };
+        Self {
+            created: parse(created),
+            updated: parse(updated),
+        }
+    }
+
+    pub fn saved(&self) -> Option<i64> {
+        self.updated.or(self.created)
+    }
+
+    pub fn label(&self) -> Option<String> {
+        let local =
+            chrono::DateTime::from_timestamp_millis(self.saved()?)?.with_timezone(&chrono::Local);
+        Some(local.format("%d %b %Y  ·  %H:%M:%S").to_string())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Preset {
+    #[serde(default)]
+    pub dates: Dates,
     pub id: u128,
     pub name: String,
     pub kind: Save,
@@ -84,9 +116,9 @@ impl Store {
         self.0.join(format!("{:x}.json", Sha256::digest(key)))
     }
     pub fn list(&self, folder: Option<&Path>) -> io::Result<Vec<Preset>> {
-        let entries: Vec<Preset> = match read(&self.path(folder)) {
+        let mut entries: Vec<Preset> = match read(&self.path(folder)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                crate::legacy::list(&self.0, folder, &self.path(folder))?
+                return crate::legacy::list(&self.0, folder, &self.path(folder));
             }
             other => other?,
         };
@@ -95,6 +127,18 @@ impl Store {
         }
         for p in &entries {
             validate(&p.wall)?
+        }
+        // Rust 2.1 wrote converted presets without their original dates.
+        // Match by ID, never by file modification time shared by the whole list.
+        if entries.iter().any(|p| p.dates.created.is_none())
+            && let Ok(old) = crate::legacy::list(&self.0, folder, &self.path(folder))
+        {
+            for entry in &mut entries {
+                if let Some(source) = old.iter().find(|p| p.id == entry.id) {
+                    entry.dates.created = entry.dates.created.or(source.dates.created);
+                    entry.dates.updated = entry.dates.updated.or(source.dates.updated);
+                }
+            }
         }
         Ok(entries)
     }
@@ -115,20 +159,29 @@ impl Store {
         if let Some(p) = &new {
             validate(&p.wall)?
         }
+        let now = chrono::Utc::now().timestamp_millis();
         if let Some(id) = id {
             let i = entries
                 .iter()
                 .position(|p| p.id == id)
                 .ok_or_else(|| io::Error::other("This layout no longer exists"))?;
-            if let Some(p) = new {
+            if let Some(mut p) = new {
+                p.dates = Dates {
+                    created: entries[i].dates.created,
+                    updated: Some(now),
+                };
                 entries[i] = p
             } else {
                 entries.remove(i);
             }
-        } else if let Some(p) = new {
+        } else if let Some(mut p) = new {
             if entries.len() >= 200 {
                 return Err(io::Error::other("This folder has 200 layouts"));
             }
+            p.dates = Dates {
+                created: Some(now),
+                updated: Some(now),
+            };
             entries.push(p);
         }
         write(&self.path(folder), &entries)

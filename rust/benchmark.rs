@@ -330,6 +330,7 @@ impl Suite {
                 a.wall.ignored.insert(folder().join("9.png"));
                 a.wall.tiles[1].file = Some(folder().join("missing.jpg"));
                 let p = Preset {
+                    dates: Default::default(),
                     id: 42,
                     name: "Locked".into(),
                     kind: Save::Layout,
@@ -401,6 +402,7 @@ impl Suite {
                 a.travel(true);
                 assert_eq!(a.wall.areas(), optimized);
                 let p = Preset {
+                    dates: Default::default(),
                     id: 12,
                     name: "Optimized".into(),
                     kind: Save::Exact,
@@ -415,6 +417,7 @@ impl Suite {
                 for dirty in [true, false] {
                     a.dirty = dirty;
                     let p = Preset {
+                        dates: Default::default(),
                         id: 3,
                         name: "Delete".into(),
                         kind: Save::Exact,
