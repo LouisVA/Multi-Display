@@ -10,6 +10,7 @@ pub(super) struct Studio {
     pub(super) live: bool,
     pub(super) panel: Option<egui::ViewportId>,
     pub(super) motion: Option<(egui::ViewportId, Instant)>,
+    pub(super) started: Option<Instant>,
     pub(super) roles: BTreeMap<String, Role>,
     pub(super) grids: BTreeMap<String, Box<App>>,
     // None selects the main grid. An output window can edit any grid.
@@ -176,6 +177,8 @@ impl App {
             self.studio.options.bezel,
         )?;
         self.apply_outputs(outputs);
+        self.settings = false;
+        self.studio.started = Some(Instant::now());
         Ok(())
     }
 
@@ -207,6 +210,7 @@ impl App {
         self.studio.next_pair = None;
         self.studio.panel = None;
         self.studio.motion = None;
+        self.studio.started = None;
         self.rotation_due = None;
         self.studio.outputs.clear();
         if self.output_size.take().is_some() {
@@ -295,14 +299,19 @@ impl App {
         // A live Settings panel can update the span or stop all the outputs.
         for o in self.studio.outputs.clone() {
             if self.output_window(ctx, &o.screen, Some(&o)) || !self.studio.live {
-                self.stop_outputs();
-                self.settings = true;
-                self.tab = Panel::Screens;
-                ctx.request_repaint();
+                self.return_to_screens(ctx);
                 break;
             }
         }
         self.finish_pair_change(ctx);
+    }
+
+    pub(super) fn return_to_screens(&mut self, ctx: &Context) {
+        self.stop_outputs();
+        self.settings = true;
+        self.tab = Panel::Screens;
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     // All windows must finish drawing the previous grid before its players are released.
@@ -535,11 +544,8 @@ impl App {
                         g.shuffle();
                     }
                 }
-                if ui.button("Stop outputs").clicked() {
-                    self.stop_outputs();
-                }
             });
-            ui.small("Press S on either screen to edit. Esc closes Settings first.");
+            ui.small("Select Stop outputs to return to the main window.");
         } else {
             let label = egui::RichText::new("Start outputs")
                 .strong()
@@ -556,15 +562,10 @@ impl App {
             {
                 self.message.clear();
                 let result = self.start_outputs();
-                if result.is_ok() {
-                    self.settings = false;
-                }
                 self.note(result);
                 ctx.request_repaint();
             }
-            ui.small(
-                "Press S on either screen to edit. Press Esc to stop when Settings is closed.",
-            );
+            ui.small("Press S for Settings. Press Esc or select Stop outputs to return.");
         }
         if pair && !custom {
             ui.collapsing("Display assignments", |ui| self.assignments(ui, &screens));

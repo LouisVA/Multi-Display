@@ -29,9 +29,41 @@ impl eframe::App for Check {
             self.app.tab = Panel::Layout;
             ctx.input_mut(|i| i.events.push(super::panel_test::key(egui::Key::S)));
         }
+        if matches!(self.phase, 17 | 18) {
+            ctx.input_mut(|i| i.events.push(super::panel_test::key(egui::Key::Escape)));
+        }
         self.app.canvas(ctx);
         self.app.mirror(ctx);
         self.app.show_outputs(ctx);
+        if self.phase == 17 {
+            assert!(self.app.studio.live && self.app.studio.panel.is_none());
+            self.phase = 18;
+            return;
+        }
+        if self.phase == 18 {
+            assert!(!self.app.studio.live && self.app.studio.outputs.is_empty());
+            assert!(self.app.settings && self.app.tab == Panel::Screens);
+            println!(
+                "First Esc hid Settings. Second Esc stopped the outputs and returned to Screens."
+            );
+            if let Some(folder) = std::env::var_os("MULTI_DISPLAY_TEST_ORIENTATION") {
+                self.app.wall.grid(3, self.app.viewport);
+                self.app.wall.settings.play = Play::Static;
+                for (t, degrees) in self.app.wall.tiles.iter_mut().zip([90, 180, 270]) {
+                    t.set(
+                        Some(PathBuf::from(&folder).join(format!("rotate{degrees}.mp4"))),
+                        false,
+                    );
+                    t.locked = true;
+                }
+                self.phase = 14;
+                return;
+            }
+            self.phase = 15;
+            self.done.set(true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if self.phase == 14 {
             if self.app.players.len() != 3 || self.app.players.values().any(|p| p.frames() < 2) {
                 return;
@@ -328,23 +360,7 @@ impl eframe::App for Check {
                             "Changed the running span to two grids. Secondary Crop and primary Fit verified while video advanced."
                         );
                     }
-                    self.app.stop_outputs();
-                    if let Some(folder) = std::env::var_os("MULTI_DISPLAY_TEST_ORIENTATION") {
-                        self.app.wall.grid(3, self.app.viewport);
-                        self.app.wall.settings.play = Play::Static;
-                        for (t, degrees) in self.app.wall.tiles.iter_mut().zip([90, 180, 270]) {
-                            t.set(
-                                Some(PathBuf::from(&folder).join(format!("rotate{degrees}.mp4"))),
-                                false,
-                            );
-                            t.locked = true;
-                        }
-                        self.phase = 14;
-                        return;
-                    }
-                    self.phase = 15;
-                    self.done.set(true);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.phase = 17;
                 }
             }
             _ => {}

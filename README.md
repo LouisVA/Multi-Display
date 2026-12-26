@@ -65,6 +65,17 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 4. Choose **Different grids** for independent layouts. Use **Mirror both** to repeat one grid or **Span both** for one wide grid.
 5. Select **Start outputs**.
 
+### Stop outputs
+
+1. Move the pointer on any output screen.
+2. Select the red **Stop outputs** button at the top right.
+
+The button also stays at the top of every Settings tab while outputs run. It stops all outputs and returns you to **Settings → Screens**. Your grids stay loaded. **Hide settings** keeps the outputs running.
+
+If Settings is open, press **Esc** to hide it. With Settings closed, press **Esc** or double-click an output to stop all outputs.
+
+[View the exit controls](docs/stop-outputs.png)
+
 ### Choose a layout for each screen
 
 1. Press **S** on the screen you want to change. You can also move the pointer and click **Settings** at the top right.
@@ -78,7 +89,7 @@ The app avoids visible files when other files qualify. Tile rules, the video lim
 
 For example, the primary screen can have eight tiles with **Smart** and **Crop**. The right screen can have four tiles with **Uniform** and **Fit**. If the panel says **Both · Span** or **Both · Mirror**, select **Different grids** to edit each screen independently. You can switch these modes while both outputs are running.
 
-**Pause this grid** affects the selected grid. Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** for all grids. Press **S** to hide Settings. **Esc** closes Settings first. With Settings closed, press **Esc** or double-click an output to stop the workspace.
+**Pause this grid** affects the selected grid. Use **Pause all**, **Resume all** and **Shuffle all** in **Screens** for all grids. Press **S** to hide Settings.
 
 ### Display assignments and workspaces
 

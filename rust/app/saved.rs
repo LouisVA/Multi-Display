@@ -223,7 +223,7 @@ fn untitled_layout_uses_local_save_time_and_restores_framing() {
     let ctx = Context::default();
     let id = ViewportId::ROOT;
     let _ = ctx.run(RawInput::default(), |ctx| {
-        a.settings_window(ctx);
+        assert_eq!(a.settings_window(ctx), None);
     });
     click(&mut a, &ctx, id, "Right");
     click(&mut a, &ctx, id, "Saved");

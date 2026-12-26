@@ -225,31 +225,92 @@ impl App {
             .find(|o| output_rect(&o.screen, 1.).contains(center))
             .map(|o| ViewportId::from_hash_of(&o.screen.key))
     }
-    fn toggle_panel(&mut self, ctx: &Context, id: ViewportId) {
-        self.studio.panel = if self.studio.panel == Some(id) {
-            None
-        } else {
-            Some(id)
+    fn hide_live_panel(&mut self, ctx: &Context) -> bool {
+        let open = self
+            .studio
+            .panel
+            .take()
+            .or(self.settings.then_some(ViewportId::ROOT));
+        let Some(id) = open else {
+            return false;
         };
+        self.settings = false;
+        // Show the exit shortcut as soon as the user dismisses Settings.
+        self.studio.motion = Some((id, Instant::now()));
+        ctx.request_repaint_of(ViewportId::ROOT);
+        true
+    }
+
+    fn toggle_panel(&mut self, ctx: &Context, id: ViewportId) {
+        let root = id == ViewportId::ROOT;
+        if self.studio.panel == Some(id) || (root && self.settings) {
+            self.hide_live_panel(ctx);
+            return;
+        }
+        self.settings = root;
+        self.studio.panel = (!root).then_some(id);
+        self.studio.started = None;
         self.studio.motion = None;
         self.menu = None;
-        if self.studio.panel.is_some() {
+        if !root {
             self.select_output_grid(id);
             if self.tab == Panel::Screens {
                 self.tab = Panel::Layout;
             }
         }
-        if self.studio.panel.is_some() && ctx.viewport_id() != id {
+        if ctx.viewport_id() != id {
             ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
         }
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    // Only the active viewport owns Settings. Each output can stop the whole workspace.
+    pub(super) fn live_controls(&mut self, ctx: &Context, id: ViewportId) -> bool {
+        use super::controls::{self, ControlAction};
+        let action = if self.studio.panel == Some(id) || (id == ViewportId::ROOT && self.settings) {
+            self.settings_window(ctx)
+        } else {
+            if ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::PointerMoved(_) | Event::PointerButton { pressed: true, .. }
+                    )
+                })
+            }) {
+                self.studio.motion = Some((id, Instant::now()));
+            }
+            let starting = self
+                .studio
+                .started
+                .is_some_and(|at| at.elapsed().as_secs() < 4);
+            let active = self
+                .studio
+                .motion
+                .is_some_and(|(on, at)| on == id && at.elapsed().as_secs() < 3);
+            if !starting && !active {
+                return false;
+            }
+            let (action, hovered) =
+                controls::output_bar(ctx, self.studio.panel.is_none() && !self.settings);
+            if hovered {
+                self.studio.motion = Some((id, Instant::now()));
+            }
+            action
+        };
+        match action {
+            None => (),
+            Some(ControlAction::ToggleSettings) => self.toggle_panel(ctx, id),
+            Some(ControlAction::StopOutputs) => return true,
+        }
+        false
     }
     pub(super) fn output_controls(&mut self, ctx: &Context, id: ViewportId) -> bool {
         if ctx.input(|i| i.viewport().close_requested()) {
             return true;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            return self.studio.panel.take().is_none();
+            return !self.hide_live_panel(ctx);
         }
         if !ctx.wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(Key::S)) {
@@ -262,46 +323,22 @@ impl App {
                 self.settings_undo(ctx);
             }
         }
-        if self.studio.panel == Some(id) {
-            if !self.settings_window(ctx) {
-                self.studio.panel = None;
-            }
-            if !self.message.is_empty() {
-                Overlay::new(Id::new(("output-note", id)))
-                    .anchor(Align2::CENTER_BOTTOM, vec2(0., -15.))
-                    .show(ctx, |ui| {
-                        Frame::popup(ui.style()).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(&self.message);
-                                if ui.small_button("Dismiss").clicked() {
-                                    self.message.clear();
-                                }
-                            });
+        if self.live_controls(ctx, id) {
+            return true;
+        }
+        if self.studio.panel == Some(id) && !self.message.is_empty() {
+            Overlay::new(Id::new(("output-note", id)))
+                .anchor(Align2::CENTER_BOTTOM, vec2(0., -15.))
+                .show(ctx, |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(&self.message);
+                            if ui.small_button("Dismiss").clicked() {
+                                self.message.clear();
+                            }
                         });
                     });
-            }
-        } else {
-            if ctx.input(|i| i.pointer.delta() != Vec2::ZERO && i.pointer.hover_pos().is_some()) {
-                self.studio.motion = Some((id, Instant::now()));
-            }
-            if self
-                .studio
-                .motion
-                .is_some_and(|(on, at)| on == id && at.elapsed().as_secs() < 3)
-            {
-                Overlay::new(Id::new(("output-settings", id)))
-                    .anchor(Align2::RIGHT_TOP, vec2(-14., 14.))
-                    .movable(false)
-                    .show(ctx, |ui| {
-                        let response = ui.add_sized([128., 36.], Button::new("Settings   S"));
-                        if response.hovered() {
-                            self.studio.motion = Some((id, Instant::now()));
-                        }
-                        if response.clicked() {
-                            self.toggle_panel(ctx, id);
-                        }
-                    });
-            }
+                });
         }
         if ctx.input(|i| !i.events.is_empty()) {
             ctx.request_repaint_of(ViewportId::ROOT);
@@ -361,13 +398,10 @@ impl App {
             self.performance.visible ^= true;
         }
         if key(Key::Escape) {
-            if self.studio.panel.take().is_some() {
-                return;
-            }
             if self.studio.live {
-                self.stop_outputs();
-                self.settings = true;
-                self.tab = Panel::Screens;
+                if !self.hide_live_panel(ctx) {
+                    self.return_to_screens(ctx);
+                }
                 return;
             }
             self.settings = false;
@@ -379,8 +413,8 @@ impl App {
             return;
         }
         if key(Key::S) && !self.wall.tiles.is_empty() {
-            if let Some(id) = self.covering_output(ctx) {
-                self.toggle_panel(ctx, id);
+            if self.studio.live {
+                self.toggle_panel(ctx, self.covering_output(ctx).unwrap_or(ViewportId::ROOT));
             } else {
                 self.settings ^= true;
             }
